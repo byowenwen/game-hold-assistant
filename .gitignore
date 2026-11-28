@@ -1,0 +1,5 @@
+/dist/
+*.exe
+*.pdb
+快捷键.ini
+快捷键.ini.tmp
