@@ -4,6 +4,10 @@
 
 **[下载 Windows 免安装版](https://github.com/StraycatQ/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [查看版本记录](https://github.com/StraycatQ/game-hold-assistant/releases)
 
+![游戏长按助手主窗口，显示六项快捷键和左右键的连点频率](docs/images/game-hold-assistant.png)
+
+图中使用了自定义快捷键，左右键连点均设为每分钟 240 次。
+
 ## 使用
 
 把 `GameHoldAssistant.exe` 放进可写入的文件夹，双击打开，再切换到游戏。按一次快捷键启动对应操作，再按一次停止。窗口最小化后快捷键仍然生效。
