@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -10,7 +11,8 @@ using System.Windows.Forms;
 internal static class Actions
 {
     internal const int LeftHold = 0, CtrlHold = 1, RightHold = 2;
-    internal const int LeftRepeat = 3, RightRepeat = 4, Stop = 5;
+    internal const int LeftRepeat = 3, RightRepeat = 4, Stop = 5, Visibility = 6;
+    internal const int StopInputs = 7, StopSpeed = 8, FirstSpeed = 9, Count = FirstSpeed + 3;
 }
 
 internal static class NativeInput
@@ -101,7 +103,170 @@ internal static class NativeInput
     }
 }
 
-internal sealed class AssistantWindow : Form
+internal sealed class WorkspaceSplitter : SplitContainer
+{
+    private bool hovered;
+
+    internal WorkspaceSplitter()
+    {
+        BackColor = Color.White;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        bool over = SplitterRectangle.Contains(e.Location);
+        if (over == hovered) return;
+        hovered = over;
+        Invalidate(SplitterRectangle);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hovered = false;
+        Invalidate(SplitterRectangle);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (Panel1Collapsed || Panel2Collapsed) return;
+        Rectangle r = SplitterRectangle;
+        if (r.Width < 1 || r.Height < 1) return;
+        e.Graphics.FillRectangle(Brushes.White, r);
+        int x = r.Left + r.Width / 2;
+        int y = r.Top + r.Height / 2;
+        using (Pen line = new Pen(Color.FromArgb(210, 223, 222)))
+            e.Graphics.DrawLine(line, x, r.Top, x, r.Bottom - 1);
+        using (Pen grip = new Pen(hovered || Focused ? Color.FromArgb(0, 105, 90) : Color.FromArgb(128, 162, 158),
+            Math.Max(3, r.Width / 3)))
+        {
+            var state = e.Graphics.Save();
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            grip.StartCap = grip.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+            int half = Math.Min(Font.Height * 2 / 3, r.Height / 2);
+            e.Graphics.DrawLine(grip, x, y - half, x, y + half);
+            e.Graphics.Restore(state);
+        }
+    }
+}
+
+internal sealed class SpeedEditor : NumericUpDown, IMessageFilter
+{
+    protected override void OnEnter(EventArgs e)
+    {
+        base.OnEnter(e);
+        Application.AddMessageFilter(this);
+    }
+
+    protected override void OnLeave(EventArgs e)
+    {
+        Application.RemoveMessageFilter(this);
+        base.OnLeave(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Application.RemoveMessageFilter(this);
+        base.Dispose(disposing);
+    }
+
+    public bool PreFilterMessage(ref Message message)
+    {
+        // Labels and pane backgrounds receive mouse clicks without taking focus.
+        const int LeftDown = 0x0201, RightDown = 0x0204, MiddleDown = 0x0207, TitleLeftDown = 0x00A1;
+        if (message.Msg != LeftDown && message.Msg != RightDown &&
+            message.Msg != MiddleDown && message.Msg != TitleLeftDown) return false;
+        Control target = Control.FromChildHandle(message.HWnd);
+        Form form = FindForm();
+        if (ContainsFocus && form != null && target != null && target.FindForm() == form &&
+            target != this && !Contains(target))
+        {
+            CommitText();
+            form.ActiveControl = null;
+        }
+        return false;
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        var wheel = e as HandledMouseEventArgs;
+        if (wheel != null) wheel.Handled = true;
+    }
+
+    protected override void OnValidated(EventArgs e)
+    {
+        CommitText();
+        base.OnValidated(e);
+    }
+
+    private void CommitText()
+    {
+        // Reformat even when the typed number is equal to the previous value.
+        decimal number = decimal.Round(Value, DecimalPlaces, MidpointRounding.AwayFromZero);
+        Value = number;
+        Text = number.ToString("F2", CultureInfo.CurrentCulture);
+        UserEdit = false;
+    }
+}
+
+internal sealed class GameSpeedDisplay : TableLayoutPanel
+{
+    private readonly Label multiplier = new Label();
+    private readonly Label gameName = new Label();
+    internal event Action PopOut;
+
+    internal GameSpeedDisplay(Font font, bool canPopOut)
+    {
+        Font = font;
+        int em = font.Height;
+        BackColor = Color.FromArgb(239, 247, 245);
+        Padding = new Padding(em / 2, em / 4, em / 2, em / 4);
+        multiplier.Font = new Font(font.FontFamily, 25, FontStyle.Bold);
+        Height = Padding.Vertical + multiplier.PreferredHeight + font.Height + em / 2;
+        MinimumSize = new Size(0, Height);
+        ColumnCount = 2;
+        RowCount = 2;
+        ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        RowStyles.Add(new RowStyle(SizeType.Absolute, font.Height + em / 4));
+        AccessibleName = "当前游戏速度";
+        if (canPopOut)
+        {
+            var open = new LinkLabel { Text = "独立窗口", AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                LinkColor = Color.FromArgb(0, 105, 90), Margin = Padding.Empty };
+            open.LinkClicked += delegate { if (PopOut != null) PopOut(); };
+            Controls.Add(open, 1, 0);
+        }
+        multiplier.AutoSize = true;
+        multiplier.ForeColor = Color.FromArgb(0, 105, 90);
+        multiplier.Dock = DockStyle.Fill;
+        multiplier.TextAlign = ContentAlignment.MiddleLeft;
+        multiplier.Margin = Padding.Empty;
+        multiplier.AccessibleName = "当前游戏倍率";
+        Controls.Add(multiplier, 0, 0);
+        gameName.AutoEllipsis = true;
+        gameName.Dock = DockStyle.Fill;
+        gameName.TextAlign = ContentAlignment.MiddleLeft;
+        gameName.Margin = Padding.Empty;
+        gameName.ForeColor = Color.FromArgb(76, 94, 104);
+        gameName.AccessibleName = "当前游戏进程";
+        Controls.Add(gameName, 0, 1);
+        SetColumnSpan(gameName, 2);
+        SetReading("CE 未连接", null);
+    }
+
+    internal void SetReading(string context, string speed)
+    {
+        multiplier.Text = speed ?? "—";
+        gameName.Text = context;
+    }
+}
+
+internal sealed partial class AssistantWindow : Form
 {
     private const int ShortcutMessage = 0x8001;
     private const int CaptureMessage = 0x8002;
@@ -116,12 +281,21 @@ internal sealed class AssistantWindow : Form
     private static readonly Color Ink = Color.FromArgb(27, 43, 52);
     private static readonly Color Teal = Color.FromArgb(0, 105, 90);
     private static readonly Color Muted = Color.FromArgb(76, 94, 104);
-    private readonly Keys[] keys = { Keys.F8, Keys.F9, Keys.Alt | Keys.D3,
-        Keys.Alt | Keys.D4, Keys.Alt | Keys.D5, Keys.F10 };
-    private readonly int[] binding = { -1, -1, -1, -1, -1, -1 };
+    private static readonly Keys[] DefaultKeys = {
+        Keys.Alt | Keys.D1, Keys.Alt | Keys.D2, Keys.Alt | Keys.D3,
+        Keys.Alt | Keys.Q, Keys.Alt | Keys.W, Keys.Control | Keys.Alt | Keys.S, Keys.Alt | Keys.X,
+        Keys.Alt | Keys.S, Keys.Control | Keys.S,
+        Keys.Control | Keys.D1, Keys.Control | Keys.D2, Keys.Control | Keys.D3 };
+    private readonly Keys[] keys = (Keys[])DefaultKeys.Clone();
+    private readonly decimal[] speeds = { 1m, 2m, 4m };
+    // Profile order: left/right clicks per minute, then the three speed presets.
+    private readonly NumericUpDown[] profileEditors = new NumericUpDown[5];
+    private bool restoringProfile;
+    private readonly int[] binding = new int[Actions.Count];
     private readonly bool[] held = new bool[3];
-    private readonly Button[] selectors = new Button[6];
-    private readonly Label[] statuses = new Label[6];
+    private readonly Button[] selectors = new Button[Actions.Count];
+    private readonly Label[] statuses = new Label[Actions.Count];
+    private readonly NotifyIcon hiddenIcon = new NotifyIcon();
     private const int MaxRate = 1200;
     private sealed class ClickSequence
     {
@@ -137,6 +311,23 @@ internal sealed class AssistantWindow : Form
     private readonly System.Windows.Forms.Timer clickTimer = new System.Windows.Forms.Timer();
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Label notice;
+    private readonly CeWorkspace ceWorkspace;
+    private enum CePosition { Right, Left, Tab }
+    private CePosition cePosition = CePosition.Right;
+    private enum MenuPosition { Left, Center, Right }
+    private MenuPosition menuPosition = MenuPosition.Left;
+    private readonly FlowLayoutPanel menu = new FlowLayoutPanel { AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = Padding.Empty };
+    private readonly Panel inputs = new Panel { Dock = DockStyle.Fill };
+    private readonly Panel game = new Panel { Dock = DockStyle.Fill, Visible = false };
+    private readonly RadioButton inputTab, gameTab;
+    private readonly Button sidebarToggle = new Button { Text = "收起 CE", AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty, UseVisualStyleBackColor = true };
+    private readonly SplitContainer split = new WorkspaceSplitter { Dock = DockStyle.Fill };
+    private readonly Panel inputPane = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.White };
+    private int inputWidth;
+    private bool sidebarCollapsed;
+    private int savedCeWidth, collapsedWidthChange;
     private readonly Func<int, bool, bool> send;
     private readonly string settings;
     private bool readFailed;
@@ -145,29 +336,65 @@ internal sealed class AssistantWindow : Form
     {
         this.send = send;
         this.settings = settings;
+        for (int i = 0; i < binding.Length; i++) binding[i] = -1;
         LoadKeys();
         Text = "游戏长按助手";
         StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
+        FormBorderStyle = FormBorderStyle.Sizable;
         Icon = Icon.ExtractAssociatedIcon(typeof(AssistantWindow).Assembly.Location);
+        hiddenIcon.Icon = Icon;
+        hiddenIcon.Text = "游戏长按助手（双击显示）";
+        hiddenIcon.DoubleClick += delegate { ShowAssistant(); };
         SuspendLayout();
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.None;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
         BackColor = Color.White;
         int em = Font.Height;
         TableLayoutPanel grid = new TableLayoutPanel();
         grid.SuspendLayout();
         grid.AutoSize = true;
         grid.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        grid.Padding = new Padding(em);
+        grid.Padding = new Padding(em, em, 0, em);
         grid.ColumnCount = 4;
-        grid.RowCount = 11;
+        int speedHeading = 3 + Actions.FirstSpeed;
+        int footerRow = speedHeading + 1 + speeds.Length;
+        grid.RowCount = footerRow + 3;
         for (int col = 0; col < grid.ColumnCount; col++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (int row = 0; row < grid.RowCount; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        Controls.Add(grid);
+        var speed = new Label { Text = "CE 未连接", Dock = DockStyle.Bottom,
+            TextAlign = ContentAlignment.MiddleLeft, Height = 2 * em, Padding = new Padding(em / 2, 0, 0, 0) };
+        inputs.Controls.Add(split);
+        split.Panel2Collapsed = true;
+        split.SplitterWidth = Math.Max(8, em / 2);
+        split.Panel1.Controls.Add(inputPane);
+        inputPane.Controls.Add(grid);
+        ceWorkspace = new CeWorkspace(speed);
+        ceWorkspace.ReadyToClose += delegate { BeginInvoke(new Action(Close)); };
+        ceWorkspace.BackColor = SystemColors.Control;
+        game.Controls.Add(ceWorkspace);
+        Panel settingsPage = CreateSettingsPage();
+        var pages = new Panel { Dock = DockStyle.Fill, TabIndex = 1 };
+        pages.Controls.AddRange(new Control[] { inputs, game, settingsPage });
+        pages.Controls.Add(menu);
+        menu.BringToFront();
+        menu.SizeChanged += delegate
+        {
+            game.Padding = settingsPage.Padding = new Padding(0, menu.Height, 0, 0);
+            AlignMenu();
+        };
+        pages.ClientSizeChanged += delegate { AlignMenu(); };
+        split.Layout += delegate { AlignMenu(); };
+        split.SplitterMoving += delegate(object sender, SplitterCancelEventArgs e) { AlignMenu(e.SplitX); };
+        split.SplitterMoved += delegate { AlignMenu(); };
+        split.MouseCaptureChanged += delegate { AlignMenu(); };
+        inputTab = AddTab("长按与连点", inputs);
+        gameTab = AddTab("CE 变速与数值", game);
+        AddTab("设置", settingsPage);
+        sidebarToggle.Click += delegate { ToggleSidebar(); };
+        menu.Controls.Add(sidebarToggle);
+        inputTab.Checked = true;
+        Controls.Add(pages);
+        Controls.Add(speed);
         Label title = AddLabel(grid, "游戏长按助手", 0, 0, 19, Ink, true);
         grid.SetColumnSpan(title, 4);
         Label hint = AddLabel(grid, "按一次启动，再按一次停止。同一鼠标键可以在长按和连点之间切换。", 0, 1, 10, Muted, false);
@@ -176,29 +403,36 @@ internal sealed class AssistantWindow : Form
         string[] headings = { "操作", "快捷键", "每分钟点击次数", "状态" };
         for (int col = 0; col < headings.Length; col++)
             AddLabel(grid, headings[col], col, 2, 9, Muted, false);
-        string[] actions = { "左键长按", "左 Ctrl 长按", "右键长按", "左键连点", "右键连点", "全部停止" };
+        string[] speedHeadings = { "游戏倍速", "切换快捷键", "倍率（×）", "状态" };
+        for (int col = 0; col < speedHeadings.Length; col++)
+            AddLabel(grid, speedHeadings[col], col, speedHeading, 10, Ink, true).Margin = new Padding(0, em / 2, em, em / 5);
+        string[] actions = { "左键长按", "左 Ctrl 长按", "右键长按", "左键连点", "右键连点", "全部停止", "显示 / 隐藏助手",
+            "停止连点与长按", "停止变速", "档位一", "档位二", "档位三" };
         for (int i = 0; i < keys.Length; i++)
         {
             int row = i;
-            int gridRow = 3 + i;
+            int gridRow = i < Actions.FirstSpeed ? 3 + i : 4 + i;
             AddLabel(grid, actions[i], 0, gridRow, 11, Ink, true);
             Button edit = new Button();
             edit.Text = Display(keys[i]);
             edit.AccessibleName = "修改" + actions[i] + "快捷键";
             edit.AutoSize = true;
             edit.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            edit.MinimumSize = new Size(TextRenderer.MeasureText("Ctrl + Shift + Alt + NumPad9", Font).Width + em, 0);
             edit.Dock = DockStyle.Fill;
             edit.Margin = new Padding(0, em / 5, em, em / 5);
             edit.Click += delegate { StartCapture(row); };
+            edit.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right) ClearBinding(row);
+            };
             grid.Controls.Add(edit, 1, gridRow);
             selectors[i] = edit;
             statuses[i] = AddLabel(grid, "", 3, gridRow, 10, Muted, false);
-            statuses[i].MinimumSize = new Size(TextRenderer.MeasureText("快捷键冲突", statuses[i].Font).Width, 0);
             if (row == Actions.LeftRepeat || row == Actions.RightRepeat)
             {
                 ClickSequence sequence = clicks[row - Actions.LeftRepeat];
                 NumericUpDown rate = new NumericUpDown();
+                profileEditors[row - Actions.LeftRepeat] = rate;
                 rate.AccessibleName = actions[i] + "每分钟点击次数";
                 rate.Minimum = 1;
                 rate.Maximum = MaxRate;
@@ -210,31 +444,288 @@ internal sealed class AssistantWindow : Form
                 {
                     sequence.Rate = (int)rate.Value;
                     if (sequence.Running) sequence.NextDown = clock.Elapsed.TotalMilliseconds + sequence.Period;
-                    SaveSettings();
+                    if (!restoringProfile) SaveSettings();
                 };
                 grid.Controls.Add(rate, 2, gridRow);
             }
+            if (row >= Actions.FirstSpeed)
+            {
+                int slot = row - Actions.FirstSpeed;
+                var rate = new SpeedEditor { Minimum = 0.1m, Maximum = 16m, DecimalPlaces = 2,
+                    Increment = 0.25m, Value = speeds[slot], Width = 5 * em, Anchor = AnchorStyles.Left,
+                    AccessibleName = actions[row] + "游戏倍率" };
+                profileEditors[clicks.Length + slot] = rate;
+                rate.ValueChanged += delegate { speeds[slot] = rate.Value; if (!restoringProfile) SaveSettings(); };
+                grid.Controls.Add(rate, 2, gridRow);
+            }
         }
-        Button release = new Button();
-        release.Text = "全部停止";
-        release.AutoSize = true;
-        release.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        release.Padding = new Padding(em / 2, em / 5, em / 2, em / 5);
-        release.Anchor = AnchorStyles.Left;
-        release.Margin = new Padding(0, em / 2, 0, em / 4);
-        release.FlatStyle = FlatStyle.Flat;
-        release.FlatAppearance.BorderSize = 0;
-        release.BackColor = Teal;
-        release.ForeColor = Color.White;
-        release.Click += delegate { CancelCapture(); ReleaseAll(); };
-        grid.Controls.Add(release, 0, 9);
-        notice = AddLabel(grid, "", 0, 10, 9, Muted, false);
-        notice.MaximumSize = new Size(Math.Max(26 * em, hint.PreferredWidth), 0);
+        var stops = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, em / 2, 0, em / 4) };
+        grid.Controls.Add(stops, 0, footerRow);
+        grid.SetColumnSpan(stops, 4);
+        AddStopButton(stops, "全部停止", true, StopAll);
+        AddStopButton(stops, "停止连点并松开长按", false, delegate { ReleaseAll(); });
+        AddStopButton(stops, "停止变速", false, delegate { notice.Text = ceWorkspace.StopSpeed(""); });
+        var readout = new GameSpeedDisplay(Font, true) { Dock = DockStyle.Fill,
+            Margin = new Padding(0, em / 2, 0, em / 4) };
+        grid.Controls.Add(readout, 0, footerRow + 1);
+        grid.SetColumnSpan(readout, 4);
+        Form speedWindow = null;
+        GameSpeedDisplay floatingReadout = null;
+        string currentGame = "CE 未连接", currentSpeed = null;
+        ceWorkspace.SpeedReadingChanged += delegate(string context, string rate)
+        {
+            currentGame = context;
+            currentSpeed = rate;
+            readout.SetReading(context, rate);
+            if (floatingReadout != null) floatingReadout.SetReading(context, rate);
+        };
+        readout.PopOut += delegate
+        {
+            if (speedWindow != null) { speedWindow.Activate(); return; }
+            floatingReadout = new GameSpeedDisplay(Font, false) { Dock = DockStyle.Fill };
+            speedWindow = new Form { Text = "当前游戏速度", TopMost = true, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.FixedToolWindow,
+                ClientSize = new Size(14 * em, floatingReadout.Height), Font = Font };
+            Rectangle area = Screen.FromControl(this).WorkingArea;
+            speedWindow.Location = new Point(area.Right - speedWindow.Width - em, area.Top + em);
+            floatingReadout.SetReading(currentGame, currentSpeed);
+            speedWindow.Controls.Add(floatingReadout);
+            speedWindow.FormClosed += delegate { floatingReadout = null; speedWindow = null; };
+            speedWindow.Show();
+        };
+        FormClosed += delegate { if (speedWindow != null) speedWindow.Close(); };
+        notice = AddLabel(grid, "", 0, footerRow + 2, 9, Muted, false);
+        ceWorkspace.SpeedFeedback += delegate(string text) { notice.Text = text; };
+        notice.Margin = new Padding(0, em / 5, 0, em / 5);
         grid.SetColumnSpan(notice, 4);
         grid.ResumeLayout(true);
+        Size natural = grid.PreferredSize;
+        // Wrap spanning text to the viewport; only the actual control columns require scrolling.
+        inputPane.ClientSizeChanged += delegate
+        {
+            int width = Math.Max(6 * em, inputPane.ClientSize.Width - grid.Padding.Horizontal);
+            Size limit = new Size(width, 0);
+            if (hint.MaximumSize != limit) hint.MaximumSize = limit;
+            if (notice.MaximumSize != limit) notice.MaximumSize = limit;
+        };
+        inputWidth = natural.Width + SystemInformation.VerticalScrollBarWidth;
+        int initialWidth = cePosition == CePosition.Tab ? natural.Width + em : inputWidth + 32 * em;
+        ClientSize = new Size(Math.Min(Screen.FromControl(this).WorkingArea.Width - em, initialWidth),
+            Math.Min(Screen.FromControl(this).WorkingArea.Height - 3 * em, natural.Height + 5 * em));
+        gameTab.CheckedChanged += delegate
+        {
+            if (!gameTab.Checked) return;
+            Rectangle area = Screen.FromControl(this).WorkingArea;
+            Size = new Size(Math.Min(area.Width, Math.Max(Width, 42 * em)), Math.Min(area.Height, Math.Max(Height, 30 * em)));
+            Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
+            Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
+            ceWorkspace.StartEngine();
+        };
         ResumeLayout(true);
+        Shown += delegate { if (cePosition != CePosition.Tab) ceWorkspace.StartEngine(); };
         clickTimer.Interval = 15;
         clickTimer.Tick += delegate { TickClicks(); };
+    }
+
+    private void AddStopButton(FlowLayoutPanel parent, string text, bool primary, Action action)
+    {
+        int em = Font.Height;
+        var button = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(em / 2, em / 5, em / 2, em / 5), Margin = new Padding(0, 0, em / 3, 0),
+            FlatStyle = FlatStyle.Flat, BackColor = primary ? Teal : Color.White, ForeColor = primary ? Color.White : Teal };
+        button.FlatAppearance.BorderColor = Teal;
+        button.Click += delegate { CancelCapture(); action(); };
+        parent.Controls.Add(button);
+    }
+
+    private RadioButton AddTab(string title, Panel page)
+    {
+        var tab = new RadioButton { Text = title, Appearance = Appearance.Button, AutoSize = true,
+            TextAlign = ContentAlignment.MiddleCenter, Margin = Padding.Empty, UseVisualStyleBackColor = true,
+            AccessibleRole = AccessibleRole.PageTab };
+        tab.CheckedChanged += delegate { page.Visible = tab.Checked; };
+        menu.Controls.Add(tab);
+        return tab;
+    }
+
+    private void AlignMenu()
+    {
+        AlignMenu(split.SplitterDistance);
+    }
+
+    private void AlignMenu(int divider)
+    {
+        if (menu.Parent == null) return;
+        int available = Math.Max(0, menu.Parent.ClientSize.Width - menu.Width);
+        int left = 0;
+        if (menuPosition == MenuPosition.Right) left = available;
+        if (menuPosition == MenuPosition.Center)
+        {
+            if (cePosition == CePosition.Tab) left = available / 2;
+            else if (sidebarCollapsed)
+            {
+                // Keep the former divider as the anchor, accounting for the compact window's new width.
+                int inset = savedCeWidth + split.SplitterWidth - collapsedWidthChange;
+                left = cePosition == CePosition.Left ? inset : available - inset;
+            }
+            else if (cePosition == CePosition.Left) left = divider + split.SplitterWidth;
+            else left = divider - menu.Width;
+        }
+        menu.Left = Math.Max(0, Math.Min(left, available));
+        bool singlePane = cePosition == CePosition.Tab || sidebarCollapsed;
+        split.Panel1.Padding = new Padding(0, singlePane || menu.Left < divider ? menu.Height : 0, 0, 0);
+        split.Panel2.Padding = new Padding(0, singlePane || menu.Right > divider + split.SplitterWidth ? menu.Height : 0, 0, 0);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.Tab) || keyData == (Keys.Control | Keys.Shift | Keys.Tab))
+        {
+            int count = menu.Controls.Count;
+            int step = (keyData & Keys.Shift) == 0 ? 1 : count - 1;
+            for (int i = 0; i < count; i++)
+            {
+                var current = menu.Controls[i] as RadioButton;
+                if (current == null || !current.Checked) continue;
+                for (int offset = 1; offset <= count; offset++)
+                {
+                    var tab = menu.Controls[(i + step * offset) % count] as RadioButton;
+                    if (tab == null || !tab.Visible) continue;
+                    tab.Checked = true;
+                    tab.Focus();
+                    break;
+                }
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private Panel CreateSettingsPage()
+    {
+        var page = new Panel { Dock = DockStyle.Fill, Visible = false, BackColor = Color.White, AutoScroll = true };
+        var options = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, Padding = new Padding(Font.Height) };
+        page.Controls.Add(options);
+        options.Controls.Add(new Label { Text = "CE 显示位置", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
+        string[] names = { "主界面右侧", "主界面左侧", "独立标签页" };
+        foreach (CePosition position in Enum.GetValues(typeof(CePosition)))
+        {
+            var choice = new RadioButton { Text = names[(int)position], AutoSize = true, Checked = position == cePosition,
+                Margin = new Padding(3, Font.Height / 2, 3, 3) };
+            options.Controls.Add(choice);
+            choice.CheckedChanged += delegate
+            {
+                if (!choice.Checked || cePosition == position) return;
+                cePosition = position;
+                ApplyCePosition();
+                if (position != CePosition.Tab) ceWorkspace.StartEngine();
+                SaveSettings();
+            };
+        }
+        options.Controls.Add(new Label { Text = "顶部菜单位置", AutoSize = true,
+            Margin = new Padding(3, Font.Height, 3, 3), Font = new Font(Font, FontStyle.Bold) });
+        var alignment = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+        options.Controls.Add(alignment);
+        string[] menuNames = { "靠左", "居中（跟随分隔栏）", "靠右" };
+        foreach (MenuPosition position in Enum.GetValues(typeof(MenuPosition)))
+        {
+            var choice = new RadioButton { Text = menuNames[(int)position], AutoSize = true, Checked = position == menuPosition };
+            alignment.Controls.Add(choice);
+            choice.CheckedChanged += delegate
+            {
+                if (!choice.Checked || menuPosition == position) return;
+                menuPosition = position;
+                AlignMenu();
+                SaveSettings();
+            };
+        }
+        AddProfileControls(options);
+        return page;
+    }
+
+    private void ApplyCePosition()
+    {
+        // Reparent the managed host before removing a tab. Its native CE child stays attached.
+        inputTab.Checked = true;
+        sidebarCollapsed = false;
+        sidebarToggle.Text = "收起 CE";
+        sidebarToggle.Visible = cePosition != CePosition.Tab;
+        split.Panel1Collapsed = false;
+        if (cePosition == CePosition.Tab)
+        {
+            gameTab.Visible = true;
+            game.Controls.Add(ceWorkspace);
+            split.Panel1.Controls.Add(inputPane);
+            split.Panel2Collapsed = true;
+            AlignMenu();
+            return;
+        }
+        bool right = cePosition == CePosition.Right;
+        var controls = right ? split.Panel1 : split.Panel2;
+        var cePanel = right ? split.Panel2 : split.Panel1;
+        controls.Controls.Add(inputPane);
+        cePanel.Controls.Add(ceWorkspace);
+        gameTab.Visible = false;
+        Rectangle area = Screen.FromControl(this).WorkingArea;
+        if (WindowState == FormWindowState.Normal)
+        {
+            Width = Math.Min(area.Width, Math.Max(Width, inputWidth + Font.Height * 32));
+            Height = Math.Min(area.Height, Math.Max(Height, Font.Height * 27));
+            Left = Math.Max(area.Left, Math.Min(Left, area.Right - Width));
+            Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - Height));
+        }
+        split.Panel2Collapsed = false;
+        split.FixedPanel = right ? FixedPanel.Panel1 : FixedPanel.Panel2;
+        int available = split.ClientSize.Width - split.SplitterWidth;
+        int controlsWidth = Math.Min(inputWidth, Math.Max(available / 2, available - Font.Height * 27));
+        if (available >= split.Panel1MinSize + split.Panel2MinSize)
+            split.SplitterDistance = Math.Max(split.Panel1MinSize,
+                Math.Min(available - split.Panel2MinSize, right ? controlsWidth : available - controlsWidth));
+        AlignMenu();
+    }
+
+    private void ToggleSidebar()
+    {
+        if (cePosition == CePosition.Tab) return;
+        inputTab.Checked = true;
+        bool ceLeft = cePosition == CePosition.Left;
+        Rectangle area = Screen.FromControl(this).WorkingArea;
+        if (!sidebarCollapsed)
+        {
+            savedCeWidth = (ceLeft ? split.Panel1 : split.Panel2).Width;
+            sidebarCollapsed = true;
+            if (ceLeft) split.Panel1Collapsed = true;
+            else split.Panel2Collapsed = true;
+            int oldWidth = Width;
+            if (WindowState == FormWindowState.Normal)
+            {
+                int compact = Math.Max(menu.PreferredSize.Width + Width - ClientSize.Width,
+                    Width - savedCeWidth - split.SplitterWidth);
+                compact = Math.Min(compact, Width);
+                SetBounds(ceLeft ? Right - compact : Left, Top, compact, Height);
+            }
+            collapsedWidthChange = oldWidth - Width;
+        }
+        else
+        {
+            if (WindowState == FormWindowState.Normal && collapsedWidthChange > 0)
+            {
+                int expanded = Math.Min(area.Width, Width + collapsedWidthChange);
+                int x = Math.Max(area.Left, Math.Min(ceLeft ? Right - expanded : Left, area.Right - expanded));
+                SetBounds(x, Top, expanded, Height);
+            }
+            sidebarCollapsed = false;
+            if (ceLeft) split.Panel1Collapsed = false;
+            else split.Panel2Collapsed = false;
+            int available = split.ClientSize.Width - split.SplitterWidth;
+            if (available >= split.Panel1MinSize + split.Panel2MinSize)
+                split.SplitterDistance = Math.Max(split.Panel1MinSize, Math.Min(available - split.Panel2MinSize,
+                    ceLeft ? savedCeWidth : available - savedCeWidth));
+        }
+        sidebarToggle.Text = sidebarCollapsed ? "展开 CE" : "收起 CE";
+        AlignMenu();
     }
 
     private static bool Supported(Keys chord)
@@ -249,6 +740,7 @@ internal sealed class AssistantWindow : Form
 
     private static string Display(Keys chord)
     {
+        if (chord == Keys.None) return "未绑定";
         Keys key = chord & Keys.KeyCode;
         string name = key >= Keys.D0 && key <= Keys.D9 ? ((int)key - (int)Keys.D0).ToString() : key.ToString();
         return ((chord & Keys.Control) != 0 ? "Ctrl + " : "") +
@@ -265,7 +757,7 @@ internal sealed class AssistantWindow : Form
         label.TextAlign = ContentAlignment.MiddleLeft;
         label.AutoSize = true;
         label.Anchor = AnchorStyles.Left;
-        label.Margin = new Padding(0, Font.Height / 5, Font.Height, Font.Height / 5);
+        label.Margin = new Padding(0, Font.Height / 5, column == grid.ColumnCount - 1 ? 0 : Font.Height, Font.Height / 5);
         grid.Controls.Add(label, column, row);
         return label;
     }
@@ -276,63 +768,98 @@ internal sealed class AssistantWindow : Form
         {
             if (!File.Exists(settings)) return;
             string[] lines = File.ReadAllLines(settings);
+            const string menuPrefix = "MenuPosition=";
+            if (lines.Length > 0 && lines[lines.Length - 1].StartsWith(menuPrefix, StringComparison.Ordinal))
+            {
+                MenuPosition saved;
+                if (Enum.TryParse(lines[lines.Length - 1].Substring(menuPrefix.Length), out saved)
+                    && Enum.IsDefined(typeof(MenuPosition), saved)) menuPosition = saved;
+                Array.Resize(ref lines, lines.Length - 1);
+            }
+            const string prefix = "CePosition=";
+            if (lines.Length > 0 && lines[lines.Length - 1].StartsWith(prefix, StringComparison.Ordinal))
+            {
+                CePosition saved;
+                if (Enum.TryParse(lines[lines.Length - 1].Substring(prefix.Length), out saved)
+                    && Enum.IsDefined(typeof(CePosition), saved)) cePosition = saved;
+                Array.Resize(ref lines, lines.Length - 1);
+            }
             Keys[] parsed = new Keys[keys.Length];
+            bool[] present = new bool[keys.Length];
             bool legacy = lines.Length == 3;
-            if (!legacy && lines.Length != keys.Length + clicks.Length) { readFailed = true; return; }
-            for (int i = 0; i < (legacy ? 3 : keys.Length); i++)
+            const int oldFirstSpeed = 7;
+            int speedFormatKeys = lines.Length - clicks.Length - speeds.Length;
+            bool oldSpeedFormat = speedFormatKeys == oldFirstSpeed + speeds.Length;
+            bool withSpeeds = oldSpeedFormat || speedFormatKeys == keys.Length;
+            int keyCount = legacy ? 3 : withSpeeds ? speedFormatKeys : lines.Length - clicks.Length;
+            if (!legacy && !withSpeeds && keyCount != Actions.Visibility && keyCount != oldFirstSpeed) { readFailed = true; return; }
+            for (int i = 0; i < keyCount; i++)
             {
                 Keys k;
-                if (!Enum.TryParse(lines[i], out k) ||
-                    !Supported(k) || Array.IndexOf(parsed, k) >= 0)
+                if (!TryReadBinding(lines[i], parsed, out k))
                 { readFailed = true; return; }
-                parsed[legacy && i == 2 ? Actions.Stop : i] = k;
+                int row = legacy && i == 2 ? Actions.Stop : i;
+                if (oldSpeedFormat && i >= oldFirstSpeed) row = Actions.FirstSpeed + i - oldFirstSpeed;
+                parsed[row] = k;
+                present[row] = true;
             }
-            if (legacy)
+            for (int i = 0; i < parsed.Length; i++)
             {
-                for (int i = Actions.RightHold; i <= Actions.RightRepeat; i++)
-                {
-                    Keys candidate = keys[i];
-                    for (Keys fallback = Keys.F1; Array.IndexOf(parsed, candidate) >= 0; fallback++)
-                        candidate = Keys.Control | Keys.Shift | fallback;
-                    parsed[i] = candidate;
-                }
+                if (present[i]) continue;
+                Keys candidate = keys[i];
+                for (Keys fallback = Keys.F1; Array.IndexOf(parsed, candidate) >= 0; fallback++)
+                    candidate = Keys.Control | Keys.Shift | fallback;
+                parsed[i] = candidate;
             }
-            else
+            if (!legacy)
             {
                 for (int i = 0; i < clicks.Length; i++)
                 {
                     int rate;
-                    if (int.TryParse(lines[keys.Length + i], out rate) && rate >= 1 && rate <= MaxRate)
+                    if (int.TryParse(lines[keyCount + i], out rate) && rate >= 1 && rate <= MaxRate)
                         clicks[i].Rate = rate;
                 }
             }
             parsed.CopyTo(keys, 0);
+            if (withSpeeds)
+                for (int i = 0; i < speeds.Length; i++)
+                {
+                    decimal rate;
+                    if (decimal.TryParse(lines[keyCount + clicks.Length + i], NumberStyles.Number, CultureInfo.InvariantCulture, out rate)
+                        && rate >= 0.1m && rate <= 16m) speeds[i] = decimal.Round(rate, 2);
+                }
         }
         catch (IOException) { readFailed = true; }
         catch (UnauthorizedAccessException) { readFailed = true; }
     }
 
-    private void SaveSettings()
+    private bool SaveSettings()
     {
         string temp = settings + ".tmp";
         try
         {
             var lines = new List<string>(Array.ConvertAll(keys, k => k.ToString()));
             foreach (ClickSequence sequence in clicks) lines.Add(sequence.Rate.ToString());
+            foreach (decimal speed in speeds) lines.Add(speed.ToString(CultureInfo.InvariantCulture));
+            lines.Add("CePosition=" + cePosition);
+            lines.Add("MenuPosition=" + menuPosition);
             File.WriteAllLines(temp, lines);
             if (File.Exists(settings)) File.Replace(temp, settings, null);
             else File.Move(temp, settings);
             notice.Text = "设置已保存。";
+            return true;
         }
         catch (Exception ex)
         {
             if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
             notice.Text = "设置已生效。配置文件暂时无法写入，本次设置未保存。";
+            return false;
         }
     }
 
     private int Register(Keys chord)
     {
+        if (chord == Keys.None) return -1;
         int mods = ((chord & Keys.Alt) != 0 ? 1 : 0) | ((chord & Keys.Control) != 0 ? 2 : 0) |
             ((chord & Keys.Shift) != 0 ? 4 : 0);
         int key = (int)(chord & Keys.KeyCode);
@@ -348,6 +875,7 @@ internal sealed class AssistantWindow : Form
 
     protected override void OnLoad(EventArgs e)
     {
+        ApplyCePosition();
         base.OnLoad(e);
         keyboardProc = OnKeyboard;
         keyboardHook = NativeInput.SetWindowsHookEx(13, keyboardProc, NativeInput.GetModuleHandle(null), 0);
@@ -362,8 +890,9 @@ internal sealed class AssistantWindow : Form
             if (NativeInput.GetAsyncKeyState((int)key) < 0) pressedModifiers.Add(key);
         for (int i = 0; i < keys.Length; i++) binding[i] = Register(keys[i]);
         UpdateStatus();
-        notice.Text = Array.IndexOf(binding, -1) >= 0 ? "有快捷键被占用，请在对应行换一个键。" :
-            readFailed ? "无法读取原配置，已使用默认快捷键。" : "点击快捷键可改键，支持 Ctrl、Shift、Alt 自由组合。";
+        notice.Text = readFailed ? "无法读取原配置，已使用默认快捷键。" : "左键点击快捷键可改键，右键点击可解绑。";
+        for (int i = 0; i < keys.Length; i++)
+            if (keys[i] != Keys.None && binding[i] < 0) notice.Text = "有快捷键被占用，请在对应行换一个键。";
     }
 
     private void StartCapture(int row)
@@ -429,6 +958,7 @@ internal sealed class AssistantWindow : Form
             return key == Keys.LControlKey && !down && held[Actions.CtrlHold];
         }
         if (!down) return consumed.Remove(key);
+        if (profileDialogOpen) return false;
         if (consumed.Contains(key)) return true;
         if (pressedModifiers.Contains(Keys.LWin) || pressedModifiers.Contains(Keys.RWin)) return false;
         Keys chord = key;
@@ -520,8 +1050,8 @@ internal sealed class AssistantWindow : Form
             bool active = repeat ? clicks[i - Actions.LeftRepeat].Running : i < held.Length && held[i];
             if ((i == Actions.LeftHold && clicks[0].Running) || (i == Actions.RightHold && clicks[1].Running))
                 active = false;
-            statuses[i].Text = binding[i] < 0 ? "快捷键冲突" : active ? (repeat ? "正在连点" : "正在长按")
-                : i == Actions.Stop ? "可用" : "未启动";
+            statuses[i].Text = keys[i] == Keys.None ? "未绑定" : binding[i] < 0 ? "快捷键冲突" : active ? (repeat ? "正在连点" : "正在长按")
+                : i >= Actions.Stop ? "可用" : "未启动";
             statuses[i].ForeColor = active ? Color.Firebrick : Muted;
         }
     }
@@ -539,6 +1069,21 @@ internal sealed class AssistantWindow : Form
         return true;
     }
 
+    private void StopAll()
+    {
+        bool released = ReleaseAll();
+        string inputs = released ? "连点已停止，长按已松开。" : "连点已停止，部分长按未能松开，请重试。";
+        notice.Text = ceWorkspace.StopSpeed(inputs);
+    }
+
+    private void ShowAssistant()
+    {
+        WindowState = FormWindowState.Normal;
+        Show();
+        Activate();
+        hiddenIcon.Visible = false;
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == CaptureMessage)
@@ -550,11 +1095,28 @@ internal sealed class AssistantWindow : Form
         if (m.Msg == ShortcutMessage)
         {
             int row = m.LParam.ToInt32();
-            if (captureRow >= 0 || row < 0 || row >= keys.Length || keys[row] != (Keys)m.WParam.ToInt32()) return;
-            if (row == Actions.Stop) ReleaseAll();
+            if (profileDialogOpen || captureRow >= 0 || row < 0 || row >= keys.Length || keys[row] != (Keys)m.WParam.ToInt32()) return;
+            if (row == Actions.Visibility)
+            {
+                if (!Visible || WindowState == FormWindowState.Minimized) ShowAssistant();
+                else
+                {
+                    hiddenIcon.Visible = true;
+                    Hide();
+                }
+            }
+            else if (row == Actions.Stop) StopAll();
+            else if (row == Actions.StopInputs) ReleaseAll();
+            else if (row == Actions.StopSpeed) notice.Text = ceWorkspace.StopSpeed("");
+            else if (row >= Actions.FirstSpeed)
+            {
+                ValidateChildren();
+                notice.Text = ceWorkspace.RequestSpeed(speeds[row - Actions.FirstSpeed]);
+            }
             else
             {
-                if (Toggle(row)) notice.Text = "按 " + Display(keys[Actions.Stop]) + " 可停止全部操作。";
+                if (Toggle(row)) notice.Text = keys[Actions.Stop] == Keys.None ? "点击“全部停止”可停止全部操作。"
+                    : "按 " + Display(keys[Actions.Stop]) + " 可停止全部操作。";
                 UpdateStatus();
                 clickTimer.Enabled = clicks[0].Running || clicks[1].Running;
             }
@@ -568,11 +1130,15 @@ internal sealed class AssistantWindow : Form
         if (!ReleaseAll() && e.CloseReason == CloseReason.UserClosing)
             e.Cancel = true;
         base.OnFormClosing(e);
+        if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && ceWorkspace.AwaitClose())
+            e.Cancel = true;
         if (!e.Cancel)
         {
+            ceWorkspace.Dispose();
             foreach (int id in binding) Unregister(id);
             if (keyboardHook != IntPtr.Zero) NativeInput.UnhookWindowsHookEx(keyboardHook);
             clickTimer.Dispose();
+            hiddenIcon.Dispose();
         }
     }
 }
@@ -590,7 +1156,7 @@ internal static class Program
         {
             if (!first)
             {
-                MessageBox.Show("助手已在运行，可从任务栏打开。", "游戏长按助手");
+                MessageBox.Show("助手已在运行。可从任务栏打开，也可双击通知区里的助手图标恢复隐藏的窗口。", "游戏长按助手");
                 return;
             }
             SetProcessDPIAware();
