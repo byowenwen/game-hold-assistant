@@ -4,7 +4,7 @@
 
 **[下载 Windows 免安装版](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [下载可选 CE 配套脚本](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua) · [更新日志](CHANGELOG.md)
 
-![主界面：左侧为 CE，右侧为长按、连点、三个倍速档位和当前倍率](docs/images/game-hold-assistant.png)
+![主界面：左侧为简体中文 CE 面板，右侧为长按、连点、三个倍速档位和当前倍率](docs/images/game-hold-assistant-zh-CN.png)
 
 ## 开始使用
 
