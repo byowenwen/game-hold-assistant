@@ -2,7 +2,7 @@
 
 用快捷键切换鼠标长按、连点和左 Ctrl 长按的 Windows 小工具。适合需要一直按住左键加速，或者想让左右键以不同速度重复点击的场景。
 
-**[下载 Windows 免安装版](https://github.com/StraycatQ/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [查看版本记录](https://github.com/StraycatQ/game-hold-assistant/releases)
+**[下载 Windows 免安装版](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [查看版本记录](https://github.com/byowenwen/game-hold-assistant/releases)
 
 ![游戏长按助手主窗口，显示六项快捷键和左右键的连点频率](docs/images/game-hold-assistant.png)
 
@@ -37,6 +37,6 @@
 
 ## 参与贡献
 
-欢迎通过 [Issues](https://github.com/StraycatQ/game-hold-assistant/issues) 提建议或报告问题，也欢迎提交 Pull Request。反馈快捷键或显示问题时，请附上 Windows 版本、使用的组合键和复现步骤；界面裁切问题也请注明显示缩放比例。
+欢迎通过 [Issues](https://github.com/byowenwen/game-hold-assistant/issues) 提建议或报告问题，也欢迎提交 Pull Request。反馈快捷键或显示问题时，请附上 Windows 版本、使用的组合键和复现步骤；界面裁切问题也请注明显示缩放比例。
 
 本项目采用 [MIT 许可证](LICENSE)。
