@@ -2,7 +2,7 @@
 
 一个用全局快捷键控制鼠标长按、连点和左 Ctrl 长按的 Windows 小工具。需要游戏调速时，可以把本机的 Cheat Engine（CE）放在助手侧栏，用快捷键切换倍速。
 
-**[下载 Windows 免安装版](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [下载可选 CE 配套脚本](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua) · [更新日志](CHANGELOG.md)
+**[下载 Windows 免安装版](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [下载可选 CE 配套脚本](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua) · [CE 版本兼容性](#ce-版本兼容性) · [更新日志](CHANGELOG.md)
 
 ![主界面：左侧为简体中文 CE 面板，右侧为长按、连点、三个倍速档位和当前倍率](docs/images/game-hold-assistant-zh-CN.png)
 
@@ -10,7 +10,7 @@
 
 将 `GameHoldAssistant.exe` 放进可写入的文件夹，双击打开，再切换到游戏。按一次快捷键启动长按或连点，再按一次停止。正在运行的操作会显示为红色。点击频率可分别设置为每分钟 1–1200 次，首次运行时各为 120 次。
 
-升级时，退出旧版助手，把新版 exe 放回原来的文件夹。保留旁边的 `快捷键.ini` 和已有的 `快捷键.记录*.ini` 文件，即可沿用自己的设置。使用 CE 的用户也请更新下方的配套脚本。
+升级时，退出旧版助手，把新版 exe 放回原来的文件夹。保留旁边的 `快捷键.ini` 和已有的 `快捷键.记录*.ini` 文件，即可沿用自己的设置。已安装 v1.1.0 配套脚本的 CE 目录无需重复安装。
 
 ## 默认快捷键
 
@@ -28,7 +28,9 @@
 
 ## 设置与记录
 
-![设置页：CE 显示位置、顶部菜单位置、三条配置记录和重置快捷键按钮](docs/images/settings.png)
+在「设置 → CE 版本」中，可保留「自动选择（优先新版）」，也可指定 7.7、7.5 或 7.4。选择会自动保存，下次启动 CE 时生效。指定版本不可用时，助手会显示原因，保留你的选择。
+
+![新版设置页，包含 CE 版本选择、显示位置、顶部菜单位置、三条快捷键记录和重置按钮](docs/images/settings.png)
 
 最多可以保存三套配置，分别命名。每条记录包括全部快捷键及未绑定项、左右键点击频率和三个倍速档位。覆盖或读取前会弹出静音确认框。读取早期仅含快捷键的记录时，会沿用当前频率和档位。
 
@@ -36,9 +38,23 @@
 
 ## 可选的 CE 集成
 
-长按和连点可直接使用。如需调速和 CE 数值界面，请使用安装在默认目录的 64 位 Cheat Engine 7.7。
+长按和连点无需安装 CE。要使用调速和数值面板，请另行安装 Windows 64 位 Cheat Engine。
 
-1. 从同一个 Release 下载 `GameHoldStatus.lua`，放入 `C:\Program Files\Cheat Engine\autorun\`。升级时替换旧脚本，然后重新打开助手。
+### CE 版本兼容性
+
+以下实测使用独立测试进程，具体游戏的兼容性可能有所不同。
+
+| CE 版本 | 验证范围 |
+| --- | --- |
+| **7.7**（7.7.0.10621） | 实测通过。已验证面板嵌入、进程识别、切换 2× 和 4×、恢复 1× 及退出 |
+| **7.5** | 已适配版本选择，核对了官方 Lua 接口和界面控件，**尚未实机验证** |
+| **7.4**（7.4.0.7301） | 与 7.7 相同的测试均通过。若 Windows 提示需要提升权限，请右键以管理员身份运行助手 |
+
+### 连接与使用
+
+助手会检查 `C:\Program Files` 下的 `Cheat Engine`、`Cheat Engine 7.7`、`Cheat Engine 7.5` 和 `Cheat Engine 7.4` 目录。自动模式会按程序文件的实际版本，优先选择已放好配套脚本的最高版本。
+
+1. 从同一个 Release 下载 `GameHoldStatus.lua`，放入要使用的每个 CE 安装目录的 `autorun` 文件夹，例如 `C:\Program Files\Cheat Engine 7.5\autorun\`。放好脚本后，重新打开助手。
 2. 点击 CE 面板左上角的电脑图标，选择正在运行的单机游戏进程。数值扫描与编辑可在这个面板内操作。
 3. 在助手中设置三个档位的倍率（0.10×–16.00×），用对应快捷键切换。主面板和独立置顶窗口都会以大字显示 CE 读回的倍率，下方显示进程名。
 

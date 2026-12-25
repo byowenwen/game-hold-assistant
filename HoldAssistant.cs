@@ -314,6 +314,7 @@ internal sealed partial class AssistantWindow : Form
     private readonly CeWorkspace ceWorkspace;
     private enum CePosition { Right, Left, Tab }
     private CePosition cePosition = CePosition.Right;
+    private string ceVersion;
     private enum MenuPosition { Left, Center, Right }
     private MenuPosition menuPosition = MenuPosition.Left;
     private readonly FlowLayoutPanel menu = new FlowLayoutPanel { AutoSize = true,
@@ -368,7 +369,7 @@ internal sealed partial class AssistantWindow : Form
         split.SplitterWidth = Math.Max(8, em / 2);
         split.Panel1.Controls.Add(inputPane);
         inputPane.Controls.Add(grid);
-        ceWorkspace = new CeWorkspace(speed);
+        ceWorkspace = new CeWorkspace(speed) { PreferredVersion = ceVersion };
         ceWorkspace.ReadyToClose += delegate { BeginInvoke(new Action(Close)); };
         ceWorkspace.BackColor = SystemColors.Control;
         game.Controls.Add(ceWorkspace);
@@ -608,6 +609,22 @@ internal sealed partial class AssistantWindow : Form
         var options = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, Padding = new Padding(Font.Height) };
         page.Controls.Add(options);
+        options.Controls.Add(new Label { Text = "CE 版本", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
+        var versions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 11 * Font.Height,
+            AccessibleName = "CE 版本" };
+        versions.Items.Add("自动选择（优先新版）");
+        versions.Items.AddRange(CeWorkspace.Versions);
+        versions.SelectedIndex = Array.IndexOf(CeWorkspace.Versions, ceVersion) + 1;
+        options.Controls.Add(versions);
+        var versionHint = new Label { Text = "更改后，下次启动 CE 时生效。", AutoSize = true,
+            ForeColor = Muted, Margin = new Padding(3, 0, 3, Font.Height / 2) };
+        options.Controls.Add(versionHint);
+        versions.SelectionChangeCommitted += delegate
+        {
+            ceVersion = versions.SelectedIndex == 0 ? null : (string)versions.SelectedItem;
+            ceWorkspace.PreferredVersion = ceVersion;
+            versionHint.Text = SaveSettings() ? "已保存，下次启动 CE 时生效。" : notice.Text;
+        };
         options.Controls.Add(new Label { Text = "CE 显示位置", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
         string[] names = { "主界面右侧", "主界面左侧", "独立标签页" };
         foreach (CePosition position in Enum.GetValues(typeof(CePosition)))
@@ -768,6 +785,13 @@ internal sealed partial class AssistantWindow : Form
         {
             if (!File.Exists(settings)) return;
             string[] lines = File.ReadAllLines(settings);
+            const string versionPrefix = "CeVersion=";
+            if (lines.Length > 0 && lines[lines.Length - 1].StartsWith(versionPrefix, StringComparison.Ordinal))
+            {
+                string saved = lines[lines.Length - 1].Substring(versionPrefix.Length);
+                if (Array.IndexOf(CeWorkspace.Versions, saved) >= 0) ceVersion = saved;
+                Array.Resize(ref lines, lines.Length - 1);
+            }
             const string menuPrefix = "MenuPosition=";
             if (lines.Length > 0 && lines[lines.Length - 1].StartsWith(menuPrefix, StringComparison.Ordinal))
             {
@@ -843,6 +867,7 @@ internal sealed partial class AssistantWindow : Form
             foreach (decimal speed in speeds) lines.Add(speed.ToString(CultureInfo.InvariantCulture));
             lines.Add("CePosition=" + cePosition);
             lines.Add("MenuPosition=" + menuPosition);
+            if (ceVersion != null) lines.Add("CeVersion=" + ceVersion);
             File.WriteAllLines(temp, lines);
             if (File.Exists(settings)) File.Replace(temp, settings, null);
             else File.Move(temp, settings);

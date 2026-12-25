@@ -12,6 +12,8 @@ using System.Windows.Forms;
 // retain ownership of process selection, table editing and save prompts.
 internal sealed class CeWorkspace : UserControl
 {
+    internal static readonly string[] Versions = { "7.7", "7.5", "7.4" };
+    internal string PreferredVersion { get; set; }
     private readonly Panel surface = new Panel();
     private readonly Label message = new Label();
     private readonly Button connect = new Button();
@@ -80,6 +82,37 @@ internal sealed class CeWorkspace : UserControl
         monitor.Tick += delegate { Poll(); };
     }
 
+    internal static string FindEngine(string root, string preferred, out Version version, out string error)
+    {
+        version = null;
+        error = "未找到 " + (preferred ?? "支持的") + " 版 64 位 CE，请检查安装目录。";
+        string candidate = null;
+        var folders = new System.Collections.Generic.List<string> { "Cheat Engine" };
+        foreach (string label in Versions) folders.Add("Cheat Engine " + label);
+        foreach (string name in folders)
+        {
+            string folder = Path.Combine(root, name);
+            string exe = Path.Combine(folder, "cheatengine-x86_64.exe");
+            if (!File.Exists(exe)) continue;
+            FileVersionInfo info;
+            try { info = FileVersionInfo.GetVersionInfo(exe); }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            var detected = new Version(info.FileMajorPart, info.FileMinorPart);
+            string label = detected.ToString();
+            if (preferred != null && preferred != label) continue;
+            if (!File.Exists(Path.Combine(folder, "autorun", "GameHoldStatus.lua")))
+            {
+                error = "请将 GameHoldStatus.lua 放入 " + name + " 的 autorun 目录。";
+                continue;
+            }
+            if (version != null && detected <= version) continue;
+            version = detected;
+            candidate = exe;
+        }
+        return candidate;
+    }
+
     internal void StartEngine()
     {
         if (engine != null && !engine.HasExited)
@@ -88,15 +121,17 @@ internal sealed class CeWorkspace : UserControl
             return;
         }
         string root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        string folder = Path.Combine(root, "Cheat Engine");
-        string exe = Path.Combine(folder, "cheatengine-x86_64.exe");
-        if (!File.Exists(exe) || !File.Exists(Path.Combine(folder, "autorun", "GameHoldStatus.lua")))
+        Version version;
+        string error;
+        string exe = FindEngine(root, PreferredVersion, out version, out error);
+        if (exe == null)
         {
-            Report("未找到 CE 或配套组件，请检查 CE 7.7 安装目录。");
+            Report(error);
             return;
         }
         string session = Guid.NewGuid().ToString("N");
-        var start = new ProcessStartInfo(exe, "nosplash") { UseShellExecute = false, WorkingDirectory = folder,
+        var start = new ProcessStartInfo(exe, version >= new Version(7, 7) ? "nosplash" : "") {
+            UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe),
             WindowStyle = ProcessWindowStyle.Hidden };
         start.EnvironmentVariables["GAME_HOLD_SESSION"] = session;
         start.EnvironmentVariables["GAME_HOLD_HOST"] = Handle.ToInt64().ToString(CultureInfo.InvariantCulture);
@@ -104,6 +139,7 @@ internal sealed class CeWorkspace : UserControl
         {
             if (engine != null) engine.Dispose();
             engine = Process.Start(start);
+            connect.Text = "CE " + version;
             prefix = "GHA/" + session + "/";
             reporter = IntPtr.Zero;
             selectedPid = 0;
@@ -115,7 +151,13 @@ internal sealed class CeWorkspace : UserControl
             waiting.Restart();
             monitor.Start();
         }
-        catch (Win32Exception e) { Report("CE 启动失败：" + e.Message); connect.Enabled = true; }
+        catch (Win32Exception e)
+        {
+            Report(e.NativeErrorCode == 740
+                ? "CE " + version + " 需要管理员权限，请右键以管理员身份运行助手。"
+                : "CE 启动失败：" + e.Message);
+            connect.Enabled = true;
+        }
     }
 
     private static string Caption(IntPtr window)
@@ -192,6 +234,7 @@ internal sealed class CeWorkspace : UserControl
             child = reporter = IntPtr.Zero;
             engine.Dispose();
             engine = null;
+            connect.Text = "连接 CE";
             connect.Enabled = true;
             Report("CE 已退出");
             if (closeRequested && ReadyToClose != null) ReadyToClose();
