@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -15,6 +16,7 @@ internal sealed class GameWindow
     internal IntPtr Handle;
     internal uint Pid;
     internal string Title;
+    internal string WindowClass;
     public override string ToString() { return Scope == ScriptScope.Desktop ? "Windows 桌面" : Title + "  [" + Pid + "]"; }
     internal string PreviewTitle { get { return "[" + Pid + "]  " + Title; } }
 
@@ -58,7 +60,8 @@ internal sealed class GameWindow
             GetWindowThreadProcessId(w, out pid) == 0 || pid == Self) return null;
         var text = new StringBuilder(256);
         GetClassName(w, text, text.Capacity);
-        switch (text.ToString())
+        string windowClass = text.ToString();
+        switch (windowClass)
         {
             case "Shell_TrayWnd": case "Shell_SecondaryTrayWnd": case "Progman":
             case "WorkerW": case "#32768": case "tooltips_class32": return null;
@@ -68,7 +71,7 @@ internal sealed class GameWindow
             if (!allowUntitled) return null;
             text.Clear().Append("未命名窗口");
         }
-        return new GameWindow { Handle = w, Pid = pid, Title = text.ToString() };
+        return new GameWindow { Handle = w, Pid = pid, Title = text.ToString(), WindowClass = windowClass };
     }
 
     internal static GameWindow AtPoint(Point point)
@@ -80,11 +83,11 @@ internal sealed class GameWindow
 
     internal bool Activate() { return Alive && SetForegroundWindow(Handle); }
 
-    internal static List<GameWindow> List()
+    internal static List<GameWindow> List(bool includeUntitled = false)
     {
         var result = new List<GameWindow>();
         EnumWindows(delegate(IntPtr w, IntPtr unused) {
-            var candidate = Describe(w, false);
+            var candidate = Describe(w, includeUntitled);
             if (candidate != null) result.Add(candidate);
             return true;
         }, IntPtr.Zero);
@@ -132,6 +135,52 @@ internal sealed class GameWindow
     }
 }
 
+// GHA2 stores only playback preferences, never window titles, handles or recording permissions.
+internal sealed class PlaybackSettings
+{
+    internal readonly ScriptScope Scope;
+    internal readonly int Rounds, GapMs;
+    internal readonly decimal Speed;
+
+    internal PlaybackSettings(ScriptScope scope, int rounds, int gapMs, decimal speed)
+    {
+        if (!Enum.IsDefined(typeof(ScriptScope), scope) || rounds < 0 || rounds > 99999 ||
+            gapMs < 0 || gapMs > 3600000 || speed < 0.25m || speed > 4m) throw new InvalidDataException();
+        Scope = scope;
+        Rounds = rounds;
+        GapMs = gapMs;
+        Speed = decimal.Round(speed, 2, MidpointRounding.AwayFromZero);
+    }
+    internal string Summary
+    {
+        get
+        {
+            string scope = Scope == ScriptScope.Global ? "全局" : Scope == ScriptScope.Desktop ? "桌面" : "指定窗口";
+            return scope + "  ·  " + (Rounds == 0 ? "无限循环" : Rounds + " 轮") + "  ·  " +
+                GapMs + " ms  ·  " + Speed.ToString("0.##") + "×";
+        }
+    }
+    internal bool Matches(PlaybackSettings other)
+    {
+        return other != null && Scope == other.Scope && Rounds == other.Rounds && GapMs == other.GapMs && Speed == other.Speed;
+    }
+    internal string Header
+    {
+        get { return string.Format(CultureInfo.InvariantCulture, "GHA2,{0},{1},{2},{3}", (int)Scope, Rounds, GapMs, (int)(Speed * 100)); }
+    }
+    internal static PlaybackSettings ReadHeader(string header)
+    {
+        if (header == "GHA1") return null;
+        string[] fields = (header ?? "").Split(',');
+        if (fields.Length != 5 || fields[0] != "GHA2") throw new InvalidDataException();
+        int[] values = new int[4];
+        for (int i = 0; i < values.Length; i++)
+            if (!int.TryParse(fields[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out values[i]))
+                throw new InvalidDataException();
+        return new PlaybackSettings((ScriptScope)values[0], values[1], values[2], values[3] / 100m);
+    }
+}
+
 // A script contains only timed input edges and coordinates, never executable commands.
 internal sealed class InputStep
 {
@@ -171,14 +220,15 @@ internal sealed class InputStep
     internal string Position { get { return X < 0 ? "—" : (X / 100.0).ToString("0.##") + "%, " + (Y / 100.0).ToString("0.##") + "%"; } }
     internal InputStep Copy() { return (InputStep)MemberwiseClone(); }
 
-    internal static void Save(string path, List<InputStep> steps)
+    internal static void Save(string path, List<InputStep> steps, PlaybackSettings options)
     {
+        if (steps.Count == 0 || steps.Count > MacroEngine.Limit || options == null) throw new InvalidDataException();
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var file = new StreamWriter(temp, false, Encoding.UTF8))
             {
-                file.WriteLine("GHA1");
+                file.WriteLine(options.Header);
                 foreach (var e in steps) file.WriteLine("{0},{1},{2},{3},{4}", e.Delay, (int)e.Key, e.Down ? 1 : 0, e.X, e.Y);
             }
             if (File.Exists(path)) File.Replace(temp, path, null);
@@ -186,13 +236,13 @@ internal sealed class InputStep
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
-    internal static List<InputStep> Load(string path)
+    internal static List<InputStep> Load(string path, out PlaybackSettings options)
     {
         if (new FileInfo(path).Length > 2000000) throw new InvalidDataException();
         var result = new List<InputStep>();
         using (var file = new StreamReader(path))
         {
-            if (file.ReadLine() != "GHA1") throw new InvalidDataException();
+            options = PlaybackSettings.ReadHeader(file.ReadLine());
             string line;
             while ((line = file.ReadLine()) != null)
             {
@@ -220,7 +270,12 @@ internal sealed class MacroEngine : IDisposable
     internal Mode State { get; private set; }
     internal bool Paused { get; private set; }
     internal bool Busy { get { return State != Mode.Idle; } }
-    internal GameWindow Target;
+    private GameWindow editorTarget, playbackTarget;
+    internal GameWindow Target
+    {
+        get { return playbackTarget ?? editorTarget; }
+        set { editorTarget = value; }
+    }
     internal ScriptScope Scope { get { return Target == null ? ScriptScope.Window : Target.Scope; } }
     internal readonly List<InputStep> Steps = new List<InputStep>();
     internal readonly HashSet<Keys> RecordKeys = new HashSet<Keys>();
@@ -271,9 +326,11 @@ internal sealed class MacroEngine : IDisposable
             return "第 " + (done + 1) + " / " + (rounds == 0 ? "∞" : rounds.ToString()) + " 轮";
         }
     }
-    internal void Begin(Mode mode, List<InputStep> events, int loops, double factor, int delayBetweenRounds)
+    internal void Begin(Mode mode, List<InputStep> events, int loops, double factor, int delayBetweenRounds,
+        GameWindow pinnedTarget = null)
     {
-        if (Busy || Target == null || !Target.Alive) { Notify("请先选择正在运行的目标窗口。"); return; }
+        var target = pinnedTarget ?? editorTarget;
+        if (Busy || target == null || !target.Alive) { Notify("请先选择正在运行的目标窗口。"); return; }
         if (mode == Mode.Record)
         {
             mouseProc = MouseInput;
@@ -282,6 +339,7 @@ internal sealed class MacroEngine : IDisposable
             Steps.Clear();
         }
         else if (events == null || events.Count == 0) { Notify("请先录制或读取脚本。"); return; }
+        playbackTarget = pinnedTarget;
         State = mode;
         sequence = events;
         index = done = 0;
@@ -479,6 +537,7 @@ internal sealed class MacroEngine : IDisposable
         resume.Clear();
         waiting = Paused = waitForModifiers = false;
         State = Mode.Idle;
+        playbackTarget = null;
         bool ok = Release();
         if (wasBusy || !ok) Notify(ok ? reason : "有按键未松开，请再次停止或手动松开。");
         return ok;

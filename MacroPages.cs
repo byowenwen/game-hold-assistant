@@ -118,6 +118,34 @@ internal sealed partial class AssistantWindow
     private Button record, play;
     private bool syncingTargets, dirty, editingMacro;
     private string scriptFolder;
+    // The library dropdown can point at a different file from the one being edited.
+    private string loadedScript;
+    private PlaybackSettings loadedPlayback;
+    private WindowProgram loadedProgram;
+    private PlaybackSettings CurrentPlayback()
+    {
+        var scope = globalScope.Checked ? ScriptScope.Global : desktopScope.Checked ? ScriptScope.Desktop : ScriptScope.Window;
+        return new PlaybackSettings(scope, (int)loops.Value, (int)roundDelay.Value, rate.Value);
+    }
+    private bool HasUnsavedMacro
+    {
+        get
+        {
+            return dirty || (loadedPlayback != null && (!loadedPlayback.Matches(CurrentPlayback()) ||
+                (windowScope.Checked && editorProgram != loadedProgram &&
+                    (editorProgram == null || !editorProgram.SameProgram(loadedProgram)))));
+        }
+    }
+    private void RestorePlayback(PlaybackSettings options)
+    {
+        if (options == null) return;
+        var scope = options.Scope == ScriptScope.Global ? globalScope :
+            options.Scope == ScriptScope.Desktop ? desktopScope : windowScope;
+        scope.Checked = true;
+        loops.Value = options.Rounds;
+        roundDelay.Value = options.GapMs;
+        rate.Value = options.Speed;
+    }
     private static ComboBox DropList()
     {
         return new ComboBox
@@ -253,7 +281,7 @@ internal sealed partial class AssistantWindow
             if (syncingTargets || macro.Busy || !windowScope.Checked)
                 return;
             macro.Target = selector.SelectedItem as GameWindow;
-            ShowMacroStatus("切到目标窗口后即可使用快捷键。");
+            RememberEditorWindow(macro.Target);
         };
         var refresh = SettingButton("刷新", ReloadTargets);
         var finder = CreateWindowFinder();
@@ -276,7 +304,7 @@ internal sealed partial class AssistantWindow
             pick.Visible = windowScope.Checked;
             if (windowScope.Checked)
             {
-                macro.Target = targetSelector.SelectedItem as GameWindow;
+                macro.Target = editorProgram == null ? targetSelector.SelectedItem as GameWindow : editorProgram.Selected;
                 ReloadTargets();
             }
             else
@@ -438,7 +466,7 @@ internal sealed partial class AssistantWindow
         if (!macro.Busy) ShowMacroStatus(macro.Target == null ? TargetPrompt : "已取消拖选，保留原目标窗口。");
     }
 
-    private void SelectPickedWindow(GameWindow target)
+    private void SelectPickedWindow(GameWindow target, bool remember = true)
     {
         // Match by handle and process, never by title: two windows can have identical titles.
         for (int i = 0; target != null && i < targetSelector.Items.Count; i++)
@@ -450,7 +478,8 @@ internal sealed partial class AssistantWindow
         }
         if (target != null) targetSelector.Items.Insert(0, target);
         targetSelector.SelectedItem = macro.Target = target;
-        ShowMacroStatus(target == null ? TargetPrompt : "目标窗口已选中。切到该窗口后即可使用快捷键。");
+        if (remember && target != null) RememberEditorWindow(target);
+        else ShowMacroStatus(TargetPrompt);
     }
 
     private void FinishWindowPick(Point point)
@@ -464,6 +493,8 @@ internal sealed partial class AssistantWindow
             return;
         }
         var old = macro.Target;
+        var oldProgram = editorProgram;
+        var oldDefault = ProgramFor("");
         SelectPickedWindow(target);
         // Open the menu after WinForms has released the mouse capture for this drag.
         BeginInvoke(new Action(delegate {
@@ -479,7 +510,11 @@ internal sealed partial class AssistantWindow
             });
             pickerMenu.Items.Add("撤销本次选择", null, delegate {
                 if (!macro.Busy && macro.Target == target)
-                    SelectPickedWindow(old != null && old.Alive ? old : null);
+                {
+                    editorProgram = oldProgram;
+                    StoreProgram("", oldDefault);
+                    SelectPickedWindow(old != null && old.Alive ? old : null, false);
+                }
             });
             pickerMenu.Items.Add("关闭菜单", null, delegate { pickerMenu.Close(); });
             pickerMenu.Show(point);
@@ -490,6 +525,7 @@ internal sealed partial class AssistantWindow
     {
         if (macro.Busy || !windowScope.Checked)
             return;
+        MatchPrograms();
         syncingTargets = true;
         var windows = GameWindow.List();
         GameWindow old = macro.Target;
@@ -624,7 +660,9 @@ internal sealed partial class AssistantWindow
         canvas.Controls.Add(editor);
         var files = MacroCard("本地脚本");
         library.Width = 10 * em;
-        files.Controls.Add(Line(library, SettingButton("读取", LoadMacro), SettingButton("另存为", SaveMacro, true), SettingButton("改名", delegate
+        files.Controls.Add(Line(library, SettingButton("读取", LoadMacro),
+            SettingButton("保存", delegate { SaveEditedMacro(false); }, true),
+            SettingButton("另存为", delegate { SaveEditedMacro(true); }), SettingButton("改名", delegate
         {
             ManageMacro(false);
         }), SettingButton("删除脚本", delegate
@@ -632,7 +670,7 @@ internal sealed partial class AssistantWindow
             ManageMacro(true);
         })));
         files.Controls.Add(Line(SettingButton("添加到长按与连点", PinScript, true),
-            SettingLabel("未保存的动作会先提示另存为")));
+            SettingLabel("随脚本保存运行范围、轮数、轮间延迟和回放速度")));
         macroEditors.Add(files);
         canvas.Controls.Add(files);
     }
@@ -685,6 +723,8 @@ internal sealed partial class AssistantWindow
     {
         if (macro.State == MacroEngine.Mode.Record && previousMode != macro.State)
         {
+            loadedScript = null;
+            loadedPlayback = null;
             dirty = false;
             RefreshSteps(-1);
         }
@@ -746,7 +786,7 @@ internal sealed partial class AssistantWindow
             return;
         }
 
-        if (mode == MacroEngine.Mode.Record && dirty)
+        if (mode == MacroEngine.Mode.Record && HasUnsavedMacro)
         {
             ShowAssistant();
             if (!ConfirmMacro("重新录制", "放弃尚未保存的动作并重新录制？"))
@@ -1034,6 +1074,8 @@ internal sealed partial class AssistantWindow
         {
             macro.Steps.Clear();
             RefreshSteps(-1);
+            loadedScript = null;
+            loadedPlayback = null;
             dirty = false;
             ShowMacroStatus("已清空。");
         }
@@ -1072,28 +1114,46 @@ internal sealed partial class AssistantWindow
         return Path.Combine(scriptFolder, name + ".gha");
     }
 
-    private void SaveMacro()
+    private bool SaveEditedMacro(bool saveAs)
     {
         if (macro.Steps.Count == 0)
         {
             ShowMacroStatus("当前没有可以保存的动作。");
-            return;
+            return false;
         }
 
-        string name = "脚本 " + DateTime.Now.ToString("MMdd-HHmmss");
-        if (!ProfileDialog("另存为", "本地脚本名称", "保存", true, ref name))
-            return;
+        string name = loadedScript;
+        if (saveAs || name == null)
+        {
+            name = "脚本 " + DateTime.Now.ToString("MMdd-HHmmss");
+            if (!ProfileDialog("另存为", "本地脚本名称", "保存", true, ref name))
+                return false;
+        }
+        bool saved = false;
         FileAction(delegate
         {
             string path = ScriptPath(name);
-            if (File.Exists(path) && !ConfirmMacro("覆盖脚本", "确定覆盖「" + name + "」？"))
+            var options = CurrentPlayback();
+            if (File.Exists(path) && !ConfirmMacro("覆盖脚本", "更新「" + name + "」的动作和回放设置？\n" + options.Summary))
                 return;
             Directory.CreateDirectory(scriptFolder);
-            InputStep.Save(path, macro.Steps);
+            InputStep.Save(path, macro.Steps, options);
+            StoreProgram(name, options.Scope == ScriptScope.Window ? editorProgram : null);
             ReloadLibrary(name);
+            loadedScript = name;
+            loadedPlayback = options;
+            loadedProgram = ProgramFor(name);
             dirty = false;
-            ShowMacroStatus("已保存「" + name + "」。");
+            saved = true;
+            var pin = PinNamed(name);
+            if (pin != null)
+            {
+                ConfigurePin(pin, options, true);
+                RefreshPins();
+            }
+            ShowMacroStatus("已保存「" + name + "」  ·  " + options.Summary);
         });
+        return saved;
     }
 
     private void LoadMacro()
@@ -1104,17 +1164,29 @@ internal sealed partial class AssistantWindow
             return;
         }
 
-        if (dirty && !ConfirmMacro("读取脚本", "替换当前未保存的动作？"))
+        if (HasUnsavedMacro && !ConfirmMacro("读取脚本", "替换当前未保存的动作和回放设置？"))
             return;
         FileAction(delegate
         {
-            var items = InputStep.Load(ScriptPath(library.Text));
+            PlaybackSettings options;
+            var items = InputStep.Load(ScriptPath(library.Text), out options);
+            RestorePlayback(options);
             timeline.VirtualListSize = 0;
             macro.Steps.Clear();
             macro.Steps.AddRange(items);
             RefreshSteps(0);
+            loadedScript = library.Text;
+            loadedPlayback = options ?? CurrentPlayback();
+            if (options != null && options.Scope == ScriptScope.Window)
+            {
+                UseEditorProgram(ProgramFor(loadedScript));
+                MatchPrograms();
+            }
+            loadedProgram = windowScope.Checked ? editorProgram : null;
             dirty = false;
-            ShowMacroStatus("已读取 " + items.Count + " 个动作。");
+            ShowMacroStatus("已读取 " + items.Count + " 个动作。 " + (options == null ?
+                "旧版脚本沿用当前回放设置，点击「保存」可写入脚本。" : options.Summary) +
+                (windowScope.Checked && editorProgram != null ? "  ·  " + editorProgram.Status : ""));
         });
     }
 
@@ -1133,6 +1205,12 @@ internal sealed partial class AssistantWindow
                 FileAction(delegate
                 {
                     File.Delete(old);
+                    StoreProgram(name, null);
+                    if (string.Equals(name, loadedScript, StringComparison.OrdinalIgnoreCase))
+                    {
+                        loadedScript = null;
+                        loadedPlayback = null;
+                    }
                     var pin = PinNamed(name);
                     if (pin != null)
                     {
@@ -1148,6 +1226,10 @@ internal sealed partial class AssistantWindow
             FileAction(delegate
             {
                 File.Move(old, ScriptPath(name));
+                var remembered = ProgramFor(library.Text);
+                programs.Remove(library.Text);
+                StoreProgram(name, remembered);
+                if (string.Equals(library.Text, loadedScript, StringComparison.OrdinalIgnoreCase)) loadedScript = name;
                 var pin = PinNamed(library.Text);
                 if (pin != null)
                 {
@@ -1163,6 +1245,7 @@ internal sealed partial class AssistantWindow
     private void InitMacros()
     {
         scriptFolder = Path.Combine(Path.GetDirectoryName(settings), "键鼠脚本");
+        FileAction(LoadPrograms);
         FileAction(LoadScriptBindings);
         macro.ModifiersHeld = delegate { return CurrentMods != Keys.None; };
         RefreshCommandLabels();
@@ -1173,10 +1256,13 @@ internal sealed partial class AssistantWindow
             ShowIndicator();
         };
         FileAction(delegate { ReloadLibrary(null); });
+        programTimer.Tick += delegate { MatchPrograms(); };
+        Shown += delegate { MatchPrograms(); programTimer.Start(); };
     }
 
     private void DisposeMacros()
     {
+        programTimer.Dispose();
         CancelWindowPick();
         if (pickerPreview != null) pickerPreview.Dispose();
         if (pickerMenu != null) pickerMenu.Dispose();

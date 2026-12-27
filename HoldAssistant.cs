@@ -1575,10 +1575,11 @@ internal sealed partial class AssistantWindow : Form
         if (!ReleaseAll() && e.CloseReason == CloseReason.UserClosing)
             e.Cancel = true;
         base.OnFormClosing(e);
-        if (!e.Cancel && dirty && e.CloseReason == CloseReason.UserClosing)
+        if (!e.Cancel && HasUnsavedMacro && e.CloseReason == CloseReason.UserClosing)
         {
             if (!ConfirmDiscard(true)) { e.Cancel = true; return; }
             dirty = false;
+            loadedPlayback = null;
         }
         if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && ceWorkspace.AwaitClose())
             e.Cancel = true;

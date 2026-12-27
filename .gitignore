@@ -1,6 +1,7 @@
 /dist/
 /键鼠脚本/
 *.gha
+*.gha.*.tmp
 *.exe
 *.pdb
 快捷键.ini

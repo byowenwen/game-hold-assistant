@@ -12,6 +12,9 @@ internal sealed partial class AssistantWindow
         internal readonly Keys Command;
         internal string Name;
         internal Keys Chord;
+        internal PlaybackSettings Options;
+        internal GameWindow Target;
+        internal bool SettingsUnavailable;
         internal ScriptBinding(string name, Keys command)
         {
             Name = name;
@@ -78,6 +81,7 @@ internal sealed partial class AssistantWindow
             if (macro.Scope == ScriptScope.Global)
                 return "切到桌面或其他程序，按 " + CommandText(Keys.F7) + (macro.GlobalKeyboard ? " 录制键鼠，" : " 录制鼠标，") +
                     CommandText(Keys.F8) + " 跨窗口回放。切回助手自动暂停。" + stop;
+            if (editorProgram != null) return editorProgram.Status + "。切出时自动暂停，" + stop;
             return (macro.Target == null ? "请选择目标窗口。" : "切到目标窗口后即可使用快捷键。") + "切出时自动暂停，" + stop;
         }
     }
@@ -100,7 +104,7 @@ internal sealed partial class AssistantWindow
             {
                 if (!macro.Busy) return false;
             }
-            else if (macro.Target == null || !macro.Target.Active) return false;
+            else if (!CanTriggerScript(binding)) return false;
         }
         if (macro.State == MacroEngine.Mode.Record) macro.DiscardCommandModifiers(mods);
         consumed.Add(key);
@@ -108,8 +112,8 @@ internal sealed partial class AssistantWindow
             if (IsDisposed || Disposing) return;
             if (binding == stop) { ReleaseAll(); return; }
             if (editingMacro || profileDialogOpen || captureRow >= 0) return;
-            if (!macro.Busy && (macro.Target == null || !macro.Target.Active)) return;
-            if (binding.Command == Keys.None) RunPin(binding);
+            if (!macro.Busy && !CanTriggerScript(binding)) return;
+            if (binding.Command == Keys.None) RunPin(binding, true);
             else MacroCommand(binding.Command);
         }));
         return true;
@@ -283,7 +287,20 @@ internal sealed partial class AssistantWindow
                     continue;
                 }
                 if (PinNamed(parts[2]) == null && File.Exists(ScriptPath(parts[2])))
-                    scriptBindings.Add(new ScriptBinding(parts[2], Keys.None) { Chord = chord });
+                {
+                    var pin = new ScriptBinding(parts[2], Keys.None) { Chord = chord };
+                    try
+                    {
+                        var pathForPin = ScriptPath(pin.Name);
+                        if (new FileInfo(pathForPin).Length > 2000000) throw new InvalidDataException();
+                        using (var reader = new StreamReader(pathForPin))
+                            ConfigurePin(pin, PlaybackSettings.ReadHeader(reader.ReadLine()), false);
+                    }
+                    catch (InvalidDataException) { pin.SettingsUnavailable = true; }
+                    catch (IOException) { pin.SettingsUnavailable = true; }
+                    catch (UnauthorizedAccessException) { pin.SettingsUnavailable = true; }
+                    scriptBindings.Add(pin);
+                }
             }
         }
         var taken = new HashSet<Keys>(keys);
@@ -300,16 +317,81 @@ internal sealed partial class AssistantWindow
         }
     }
 
+    // The keyboard hook must not read files. Cache the scope when loading or saving
+    // a pin, and check it against the file again before starting playback.
+    private void ConfigurePin(ScriptBinding pin, PlaybackSettings options, bool useSelection)
+    {
+        pin.SettingsUnavailable = false;
+        pin.Options = options;
+        if (options == null) pin.Target = null;
+        else if (options.Scope != ScriptScope.Window) pin.Target = new GameWindow { Scope = options.Scope };
+        else if (useSelection || pin.Target == null || pin.Target.Scope != ScriptScope.Window)
+            pin.Target = useSelection ? targetSelector.SelectedItem as GameWindow : null;
+    }
+
+    private GameWindow PinTarget(ScriptBinding pin)
+    {
+        if (pin.SettingsUnavailable) return null;
+        if (pin.Options == null) return macro.Target;
+        if (pin.Options.Scope != ScriptScope.Window) return pin.Target;
+        var program = ProgramFor(pin.Name);
+        return program != null ? program.Selected : pin.Target;
+    }
+
+    private bool CanTriggerScript(ScriptBinding binding)
+    {
+        if (playingPin == binding) return true;
+        var target = binding.Command == Keys.None ? PinTarget(binding) : macro.Target;
+        return target != null && target.Active;
+    }
+
+    private bool ChoosePinWindow(ScriptBinding pin)
+    {
+        if (macro.Busy) return false;
+        using (var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false })
+        {
+            var list = DropList();
+            list.Width = 21 * Font.Height;
+            var previous = PinTarget(pin);
+            foreach (var w in GameWindow.List())
+            {
+                list.Items.Add(w);
+                if (previous != null && previous.Handle == w.Handle && previous.Pid == w.Pid) list.SelectedItem = w;
+            }
+            panel.Controls.Add(SettingLabel("助手会为此脚本记住程序，下次启动时自动匹配。"));
+            panel.Controls.Add(list);
+            if (!MacroDialog("选择窗口 · " + pin.Name, panel) || list.SelectedItem == null) return false;
+            pin.Target = (GameWindow)list.SelectedItem;
+            var program = WindowProgram.Capture(pin.Target);
+            StoreProgram(pin.Name, program);
+            if (string.Equals(pin.Name, loadedScript, StringComparison.OrdinalIgnoreCase) && windowScope.Checked)
+            {
+                loadedProgram = program;
+                if (program == null) { editorProgram = null; SelectPickedWindow(pin.Target, false); }
+                else UseEditorProgram(program);
+            }
+            ScriptFeedback(program == null ? "无法读取程序路径，此次选择仅本次有效。" :
+                "已为「" + pin.Name + "」记住 " + program.Exe + "。");
+            RefreshPins();
+            return true;
+        }
+    }
+
     private void PinScript()
     {
-        if (dirty || library.SelectedIndex < 0)
-        {
-            SaveMacro();
-            if (dirty || library.SelectedIndex < 0) return;
-        }
+        if ((HasUnsavedMacro || library.SelectedIndex < 0) && !SaveEditedMacro(false)) return;
         string name = library.Text;
         FileAction(delegate {
-            InputStep.Load(ScriptPath(name));
+            PlaybackSettings options;
+            var path = ScriptPath(name);
+            var steps = InputStep.Load(path, out options);
+            if (options == null)
+            {
+                options = CurrentPlayback();
+                if (!ConfirmMacro("保存回放设置", "将当前设置写入旧版脚本「" + name + "」？\n" + options.Summary)) return;
+                InputStep.Save(path, steps, options);
+                StoreProgram(name, options.Scope == ScriptScope.Window ? editorProgram : null);
+            }
             var item = PinNamed(name);
             if (item == null)
             {
@@ -317,7 +399,9 @@ internal sealed partial class AssistantWindow
                 scriptBindings.Add(item);
                 SaveScriptBindings("已添加到长按与连点。点击「未绑定」设置快捷键。");
             }
-            else ScriptFeedback("此脚本已在长按与连点中。");
+            else ScriptFeedback("已更新常用脚本的回放设置。");
+            ConfigurePin(item, options, string.Equals(name, loadedScript, StringComparison.OrdinalIgnoreCase));
+            MatchPrograms();
             RefreshPins();
             fitSpeedRows = true;
             inputTab.Checked = true;
@@ -335,12 +419,7 @@ internal sealed partial class AssistantWindow
         {
             var title = SettingsTitle("常用脚本");
             title.Margin = new Padding(0, em/3, em, 0);
-            var choose = SettingButton(ScopeName, delegate {
-                scriptTab.Checked = true;
-                if (macro.Scope == ScriptScope.Window) targetSelector.Focus();
-                else if (macro.Scope == ScriptScope.Desktop) desktopScope.Focus();
-                else globalScope.Focus();
-            });
+            var choose = SettingButton("管理脚本", delegate { scriptTab.Checked = true; });
             pinnedPanel.Controls.Add(Line(title, choose));
         }
         foreach (var item in scriptBindings)
@@ -365,11 +444,30 @@ internal sealed partial class AssistantWindow
             hotkey.Enabled = remove.Enabled = !macro.Busy;
             start.Enabled = !macro.Busy || playingPin == pin;
             pinnedPanel.Controls.Add(Line(name, hotkey, start, remove));
+            var summary = SettingLabel(pin.SettingsUnavailable ? "无法读取设置，请检查脚本后点击运行重试。" :
+                pin.Options == null ? "旧版脚本  ·  沿用录制页设置" : pin.Options.Summary);
+            if (pin.Options != null && pin.Options.Scope == ScriptScope.Window)
+            {
+                var target = PinTarget(pin);
+                var program = ProgramFor(pin.Name);
+                var chooseWindow = new LinkLabel { Text = target == null || !target.Alive ? "选择窗口" : "更换窗口",
+                    AutoSize = true, LinkColor = Teal, Enabled = !macro.Busy };
+                chooseWindow.Click += delegate { ChoosePinWindow(pin); };
+                pinnedPanel.Controls.Add(summary);
+                var app = SettingLabel(program == null ? (target == null ? "尚未选择程序" : "仅本次有效") : program.Status);
+                app.AutoSize = false;
+                app.AutoEllipsis = true;
+                app.UseMnemonic = false;
+                app.Size = new Size(13 * em, em * 3 / 2);
+                app.TextAlign = ContentAlignment.MiddleLeft;
+                pinnedPanel.Controls.Add(Line(app, chooseWindow));
+            }
+            else pinnedPanel.Controls.Add(summary);
         }
         pinnedPanel.ResumeLayout(true);
     }
 
-    private void RunPin(ScriptBinding pin)
+    private void RunPin(ScriptBinding pin, bool fromHotkey = false)
     {
         if (macro.Busy)
         {
@@ -377,19 +475,35 @@ internal sealed partial class AssistantWindow
             else ScriptFeedback("请先停止当前操作。");
             return;
         }
-        if (macro.Target == null || !macro.Target.Alive)
-        {
-            scriptTab.Checked = true;
-            ShowMacroStatus("请先选择目标窗口，再运行常用脚本。");
-            targetSelector.Focus();
-            return;
-        }
-        if (keyboardHook == IntPtr.Zero || !ReleaseAll()) return;
+        if (keyboardHook == IntPtr.Zero) return;
         FileAction(delegate {
             // Never replace an unsaved recording with the pinned script.
-            var actions = InputStep.Load(ScriptPath(pin.Name));
+            PlaybackSettings options;
+            var actions = InputStep.Load(ScriptPath(pin.Name), out options);
+            if (pin.SettingsUnavailable || (options == null ? pin.Options != null : !options.Matches(pin.Options)))
+            {
+                ConfigurePin(pin, options, false);
+                RefreshPins();
+                ScriptFeedback("脚本的回放设置已变更，请核对后再次运行。");
+                return;
+            }
+            MatchPrograms();
+            var target = PinTarget(pin);
+            if (target == null || !target.Alive)
+            {
+                if (options == null)
+                {
+                    scriptTab.Checked = true;
+                    ShowMacroStatus("请为旧版脚本选择运行范围，读取后点「保存」可固定回放设置。");
+                    return;
+                }
+                if (options.Scope != ScriptScope.Window || fromHotkey || !ChoosePinWindow(pin)) return;
+                target = pin.Target;
+            }
+            if ((fromHotkey && !target.Active) || !ReleaseAll()) return;
+            if (options == null) options = CurrentPlayback();
             playingPin = pin;
-            BeginScript(MacroEngine.Mode.Play, actions);
+            macro.Begin(MacroEngine.Mode.Play, actions, options.Rounds, (double)options.Speed, options.GapMs, target);
             if (macro.Busy) ScriptFeedback(pin.Name + " · " + macro.Activity);
             else playingPin = null;
         });
