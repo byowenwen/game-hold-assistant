@@ -14,6 +14,10 @@ internal sealed class CeWorkspace : UserControl
 {
     internal static readonly string[] Versions = { "7.7", "7.5", "7.4" };
     internal string PreferredVersion { get; set; }
+    internal string CustomPath { get; set; }
+    internal bool Running { get { return engine != null && !engine.HasExited; } }
+    internal string RunningPath { get { return Running ? engine.StartInfo.FileName : null; } }
+    internal const string EngineFile = "cheatengine-x86_64.exe";
     private readonly Panel surface = new Panel();
     private readonly Label message = new Label();
     private readonly Button connect = new Button();
@@ -34,6 +38,7 @@ internal sealed class CeWorkspace : UserControl
     private IntPtr speedInput;
     private string pendingId;
     private decimal pendingSpeed;
+    internal decimal? CurrentRate { get; private set; }
     private bool pendingStop;
     private string pendingPrefix;
     private readonly Stopwatch responseTime = new Stopwatch();
@@ -82,34 +87,69 @@ internal sealed class CeWorkspace : UserControl
         monitor.Tick += delegate { Poll(); };
     }
 
+    internal static bool InspectEngine(string exe, out Version version, out string error)
+    {
+        version = null;
+        error = "未找到 " + EngineFile + "，请在设置中重新选择 CE。";
+        if (string.IsNullOrEmpty(exe) || exe.Length < 4 || exe[1] != ':' || exe[2] != '\\'
+            || !File.Exists(exe) || !string.Equals(Path.GetFileName(exe), EngineFile, StringComparison.OrdinalIgnoreCase))
+            return false;
+        error = "无法读取 CE 版本，请检查文件和访问权限。";
+        FileVersionInfo info;
+        try { info = FileVersionInfo.GetVersionInfo(exe); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (Win32Exception) { return false; }
+        var detected = new Version(info.FileMajorPart, info.FileMinorPart);
+        if (Array.IndexOf(Versions, detected.ToString()) < 0 ||
+            !string.Equals(info.FileDescription, "Cheat Engine", StringComparison.OrdinalIgnoreCase))
+        {
+            error = "未识别为支持的 CE 版本，请选择 7.7、7.5 或 7.4。";
+            return false;
+        }
+        version = detected;
+        if (!File.Exists(Path.Combine(Path.GetDirectoryName(exe), "autorun", "GameHoldStatus.lua")))
+        {
+            error = "CE " + version + " 缺少脚本。请把 GameHoldStatus.lua 放入该目录下的 autorun 文件夹。";
+            return false;
+        }
+        error = null;
+        return true;
+    }
+
+    internal string ResolveEngine(out Version version, out string error)
+    {
+        if (!string.IsNullOrEmpty(CustomPath))
+            return InspectEngine(CustomPath, out version, out error) ? CustomPath : null;
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return FindEngine(root, PreferredVersion, out version, out error);
+    }
+
     internal static string FindEngine(string root, string preferred, out Version version, out string error)
     {
         version = null;
-        error = "未找到 " + (preferred ?? "支持的") + " 版 64 位 CE，请检查安装目录。";
+        error = "未找到 64 位 CE" + (preferred == null ? "" : " " + preferred) + "。请在「设置 → CE 版本」点击「选择 CE…」。";
         string candidate = null;
         var folders = new System.Collections.Generic.List<string> { "Cheat Engine" };
         foreach (string label in Versions) folders.Add("Cheat Engine " + label);
         foreach (string name in folders)
         {
             string folder = Path.Combine(root, name);
-            string exe = Path.Combine(folder, "cheatengine-x86_64.exe");
-            if (!File.Exists(exe)) continue;
-            FileVersionInfo info;
-            try { info = FileVersionInfo.GetVersionInfo(exe); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-            var detected = new Version(info.FileMajorPart, info.FileMinorPart);
-            string label = detected.ToString();
-            if (preferred != null && preferred != label) continue;
-            if (!File.Exists(Path.Combine(folder, "autorun", "GameHoldStatus.lua")))
+            string exe = Path.Combine(folder, EngineFile);
+            Version detected;
+            string issue;
+            bool ready = InspectEngine(exe, out detected, out issue);
+            if (detected == null || (preferred != null && preferred != detected.ToString())) continue;
+            if (!ready)
             {
-                error = "请将 GameHoldStatus.lua 放入 " + name + " 的 autorun 目录。";
+                error = issue;
                 continue;
             }
             if (version != null && detected <= version) continue;
             version = detected;
             candidate = exe;
         }
+        if (candidate != null) error = null;
         return candidate;
     }
 
@@ -120,10 +160,9 @@ internal sealed class CeWorkspace : UserControl
             if (failed) { failed = false; waiting.Restart(); monitor.Start(); }
             return;
         }
-        string root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         Version version;
         string error;
-        string exe = FindEngine(root, PreferredVersion, out version, out error);
+        string exe = ResolveEngine(out version, out error);
         if (exe == null)
         {
             Report(error);
@@ -184,6 +223,7 @@ internal sealed class CeWorkspace : UserControl
 
     private void SetReading(string context, string speed)
     {
+        if (speed == null) CurrentRate = null;
         string text = speed == null ? context : context + "  ·  CE 倍速 " + speed;
         if (summary.Text == text) return;
         summary.Text = text;
@@ -193,6 +233,13 @@ internal sealed class CeWorkspace : UserControl
     internal string RequestSpeed(decimal rate)
     {
         return SendSpeed(rate, false, "");
+    }
+
+    internal string ToggleSpeed(decimal rate)
+    {
+        // A second click can arrive before CE confirms the first request.
+        decimal? target = pendingId != null ? pendingSpeed : CurrentRate;
+        return rate == 1m || target == rate ? StopSpeed("") : RequestSpeed(rate);
     }
 
     internal string StopSpeed(string inputStatus)
@@ -298,8 +345,9 @@ internal sealed class CeWorkspace : UserControl
         catch (InvalidOperationException) { Report("游戏已退出"); return; }
         catch (Win32Exception) { name = "PID " + pid; }
         double rate;
-        string speed = double.TryParse(values[2], NumberStyles.Float, CultureInfo.InvariantCulture, out rate)
-            ? rate.ToString("0.###") + "×" : "未知";
+        bool known = double.TryParse(values[2], NumberStyles.Float, CultureInfo.InvariantCulture, out rate);
+        CurrentRate = known && rate >= 0 && rate <= 16.001 ? (decimal?)Math.Round(rate, 3) : null;
+        string speed = known ? rate.ToString("0.###") + "×" : "未知";
         SetReading(name, speed);
         if (pendingId != null)
         {

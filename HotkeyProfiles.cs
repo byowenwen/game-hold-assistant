@@ -12,6 +12,7 @@ internal sealed partial class AssistantWindow
         internal string Path, Name;
         internal Keys[] Keys;
         internal decimal[] Numbers;
+        internal int SpeedCount;
         internal readonly Label Label = new Label();
         internal Button Save, Load, Rename;
     }
@@ -68,11 +69,13 @@ internal sealed partial class AssistantWindow
             try
             {
                 string[] lines = File.ReadAllLines(slot.Path);
-                int numericStart = 1 + keys.Length;
-                if ((lines.Length != numericStart && lines.Length != numericStart + profileEditors.Length)
+                slot.SpeedCount = ReadSpeedCount(ref lines);
+                int slots = slot.SpeedCount == 0 ? 3 : speeds.Length;
+                int numericStart = 1 + Actions.FirstSpeed + slots;
+                if ((lines.Length != numericStart && lines.Length != numericStart + clicks.Length + slots)
                     || string.IsNullOrWhiteSpace(lines[0]))
                     throw new InvalidDataException();
-                var parsed = new Keys[keys.Length];
+                var parsed = new Keys[numericStart - 1];
                 for (int k = 0; k < parsed.Length; k++)
                 {
                     Keys chord;
@@ -81,7 +84,7 @@ internal sealed partial class AssistantWindow
                 }
                 if (lines.Length > numericStart)
                 {
-                    var numbers = new decimal[profileEditors.Length];
+                    var numbers = new decimal[lines.Length - numericStart];
                     for (int j = 0; j < numbers.Length; j++)
                     {
                         decimal value;
@@ -130,22 +133,23 @@ internal sealed partial class AssistantWindow
     private void SaveProfile(ProfileSlot slot)
     {
         string name = slot.Name;
-        if (File.Exists(slot.Path) && !ProfileDialog("覆盖记录", "用当前快捷键、点击频率和三个倍速档位覆盖“" + name + "”？", "覆盖", false, ref name)) return;
-        WriteProfile(slot, name, keys, Array.ConvertAll(profileEditors, editor => editor.Value));
+        if (File.Exists(slot.Path) && !ProfileDialog("覆盖记录", "用当前快捷键、点击频率和全部倍速设置覆盖“" + name + "”？", "覆盖", false, ref name)) return;
+        WriteProfile(slot, name, keys, Array.ConvertAll(profileEditors, editor => editor.Value), speedCount);
     }
 
     private void RenameProfile(ProfileSlot slot)
     {
         string name = slot.Name;
         if (ProfileDialog("修改记录名称", "记录名称", "保存", true, ref name) && name != slot.Name)
-            WriteProfile(slot, name, slot.Keys, slot.Numbers);
+            WriteProfile(slot, name, slot.Keys, slot.Numbers, slot.SpeedCount);
     }
 
-    private void WriteProfile(ProfileSlot slot, string name, Keys[] values, decimal[] numbers)
+    private void WriteProfile(ProfileSlot slot, string name, Keys[] values, decimal[] numbers, int count)
     {
         var lines = new List<string> { name };
         lines.AddRange(Array.ConvertAll(values, k => k.ToString()));
         if (numbers != null) lines.AddRange(Array.ConvertAll(numbers, n => n.ToString(CultureInfo.InvariantCulture)));
+        if (count != 0) lines.Add("SpeedCount=" + count);
         string temp = slot.Path + ".tmp";
         try
         {
@@ -162,6 +166,7 @@ internal sealed partial class AssistantWindow
         slot.Name = name;
         slot.Keys = (Keys[])values.Clone();
         slot.Numbers = numbers;
+        slot.SpeedCount = count;
         RefreshSlot(slot);
         profileNotice.Text = "已保存“" + name + "”。";
     }
@@ -169,9 +174,11 @@ internal sealed partial class AssistantWindow
     private void LoadProfile(ProfileSlot slot)
     {
         string name = slot.Name;
-        string scope = slot.Numbers == null ? "快捷键？此旧记录会保留当前点击频率和倍速档位。" : "快捷键、点击频率和三个倍速档位？";
+        string scope = slot.Numbers == null ? "快捷键？此旧记录会保留当前点击频率和倍速档位。"
+            : slot.SpeedCount == 0 ? "快捷键、点击频率和前三档倍率？其余档位会保留。"
+            : "快捷键、点击频率和全部倍速设置（显示 " + slot.SpeedCount + " 档）？";
         if (!ProfileDialog("读取快捷键记录", "读取“" + name + "”并替换当前" + scope, "读取并替换", false, ref name)) return;
-        ApplyBindings(slot.Keys, slot.Numbers, "已读取“" + name + "”。");
+        ApplyBindings(slot.Keys, slot.Numbers, "已读取“" + name + "”。", slot.SpeedCount);
     }
 
     private void ResetHotkeys()
@@ -181,15 +188,26 @@ internal sealed partial class AssistantWindow
             ApplyBindings(DefaultKeys, null, "快捷键已恢复为默认绑定。");
     }
 
-    private void ApplyBindings(Keys[] target, decimal[] numbers, string success)
+    private void ApplyBindings(Keys[] target, decimal[] numbers, string success, int count = 0)
     {
         if (keyboardHook == IntPtr.Zero) { profileNotice.Text = "键盘监听未启用，请重新打开助手。"; return; }
+        if (count == 0) count = speedCount;
+        if (target.Length < keys.Length)
+        {
+            // A three-preset profile has no bindings or values for rows four to eight.
+            var merged = (Keys[])keys.Clone();
+            target.CopyTo(merged, 0);
+            for (int i = target.Length; i < merged.Length; i++)
+                if (Array.IndexOf(target, merged[i]) >= 0) merged[i] = Keys.None;
+            target = merged;
+        }
         var next = new int[keys.Length];
         var acquired = new List<int>();
         // Reuse registrations by chord so swapped rows can be applied together.
         for (int i = 0; i < keys.Length; i++)
         {
             Keys chord = target[i];
+            if (i >= Actions.FirstSpeed + count) { next[i] = -1; continue; }
             int old = Array.IndexOf(keys, chord);
             next[i] = old >= 0 ? binding[old] : -1;
             if (chord == Keys.None || next[i] >= 0) continue;
@@ -216,11 +234,12 @@ internal sealed partial class AssistantWindow
             restoringProfile = true;
             try
             {
-                for (int i = 0; i < profileEditors.Length; i++) profileEditors[i].Value = numbers[i];
+                for (int i = 0; i < numbers.Length; i++) profileEditors[i].Value = numbers[i];
             }
             finally { restoringProfile = false; }
         }
         for (int i = 0; i < keys.Length; i++) selectors[i].Text = Display(keys[i]);
+        ShowSpeedRows(count);
         UpdateStatus();
         profileNotice.Text = SaveSettings() ? success : notice.Text;
     }
@@ -261,7 +280,7 @@ internal sealed partial class AssistantWindow
             {
                 if (rename && keyboardHook != IntPtr.Zero)
                 {
-                    for (int i = 0; i < keys.Length; i++) binding[i] = Register(keys[i]);
+                    for (int i = 0; i < ActiveRows; i++) binding[i] = Register(keys[i]);
                     UpdateStatus();
                 }
                 profileDialogOpen = false;

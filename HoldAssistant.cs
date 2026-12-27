@@ -12,7 +12,7 @@ internal static class Actions
 {
     internal const int LeftHold = 0, CtrlHold = 1, RightHold = 2;
     internal const int LeftRepeat = 3, RightRepeat = 4, Stop = 5, Visibility = 6;
-    internal const int StopInputs = 7, StopSpeed = 8, FirstSpeed = 9, Count = FirstSpeed + 3;
+    internal const int StopInputs = 7, StopSpeed = 8, FirstSpeed = 9, MaxSpeeds = 8, Count = FirstSpeed + MaxSpeeds;
 }
 
 internal static class NativeInput
@@ -285,11 +285,18 @@ internal sealed partial class AssistantWindow : Form
         Keys.Alt | Keys.D1, Keys.Alt | Keys.D2, Keys.Alt | Keys.D3,
         Keys.Alt | Keys.Q, Keys.Alt | Keys.W, Keys.Control | Keys.Alt | Keys.S, Keys.Alt | Keys.X,
         Keys.Alt | Keys.S, Keys.Control | Keys.S,
-        Keys.Control | Keys.D1, Keys.Control | Keys.D2, Keys.Control | Keys.D3 };
+        Keys.Control | Keys.D1, Keys.Control | Keys.D2, Keys.Control | Keys.D3,
+        Keys.Control | Keys.D4, Keys.Control | Keys.D5, Keys.Control | Keys.D6,
+        Keys.Control | Keys.D7, Keys.Control | Keys.D8 };
     private readonly Keys[] keys = (Keys[])DefaultKeys.Clone();
-    private readonly decimal[] speeds = { 1m, 2m, 4m };
-    // Profile order: left/right clicks per minute, then the three speed presets.
-    private readonly NumericUpDown[] profileEditors = new NumericUpDown[5];
+    private readonly decimal[] speeds = { 1m, 2m, 4m, 6m, 8m, 10m, 12m, 16m };
+    private readonly Button[] speedButtons = new Button[Actions.MaxSpeeds];
+    private readonly ComboBox speedCountBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+        AccessibleName = "游戏变速档位数量" };
+    private int speedCount = 3;
+    private bool fitSpeedRows;
+    private int ActiveRows { get { return Actions.FirstSpeed + speedCount; } }
+    private readonly NumericUpDown[] profileEditors = new NumericUpDown[2 + Actions.MaxSpeeds];
     private bool restoringProfile;
     private readonly int[] binding = new int[Actions.Count];
     private readonly bool[] held = new bool[3];
@@ -315,6 +322,7 @@ internal sealed partial class AssistantWindow : Form
     private enum CePosition { Right, Left, Tab }
     private CePosition cePosition = CePosition.Right;
     private string ceVersion;
+    private string cePath;
     private enum MenuPosition { Left, Center, Right }
     private MenuPosition menuPosition = MenuPosition.Left;
     private readonly FlowLayoutPanel menu = new FlowLayoutPanel { AutoSize = true,
@@ -369,7 +377,7 @@ internal sealed partial class AssistantWindow : Form
         split.SplitterWidth = Math.Max(8, em / 2);
         split.Panel1.Controls.Add(inputPane);
         inputPane.Controls.Add(grid);
-        ceWorkspace = new CeWorkspace(speed) { PreferredVersion = ceVersion };
+        ceWorkspace = new CeWorkspace(speed) { PreferredVersion = ceVersion, CustomPath = cePath };
         ceWorkspace.ReadyToClose += delegate { BeginInvoke(new Action(Close)); };
         ceWorkspace.BackColor = SystemColors.Control;
         game.Controls.Add(ceWorkspace);
@@ -408,12 +416,12 @@ internal sealed partial class AssistantWindow : Form
         for (int col = 0; col < speedHeadings.Length; col++)
             AddLabel(grid, speedHeadings[col], col, speedHeading, 10, Ink, true).Margin = new Padding(0, em / 2, em, em / 5);
         string[] actions = { "左键长按", "左 Ctrl 长按", "右键长按", "左键连点", "右键连点", "全部停止", "显示 / 隐藏助手",
-            "停止连点与长按", "停止变速", "档位一", "档位二", "档位三" };
+            "停止连点与长按", "停止变速", "档位一", "档位二", "档位三", "档位四", "档位五", "档位六", "档位七", "档位八" };
         for (int i = 0; i < keys.Length; i++)
         {
             int row = i;
             int gridRow = i < Actions.FirstSpeed ? 3 + i : 4 + i;
-            AddLabel(grid, actions[i], 0, gridRow, 11, Ink, true);
+            if (i < Actions.FirstSpeed) AddLabel(grid, actions[i], 0, gridRow, 11, Ink, true);
             Button edit = new Button();
             edit.Text = Display(keys[i]);
             edit.AccessibleName = "修改" + actions[i] + "快捷键";
@@ -452,12 +460,29 @@ internal sealed partial class AssistantWindow : Form
             if (row >= Actions.FirstSpeed)
             {
                 int slot = row - Actions.FirstSpeed;
+                var toggle = new Button { Tag = actions[i], AccessibleName = actions[i] + "切换倍率",
+                    FlatStyle = FlatStyle.Flat, Dock = DockStyle.Fill, AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = edit.Margin };
+                toggle.Click += delegate
+                {
+                    CancelCapture();
+                    ValidateChildren();
+                    notice.Text = ceWorkspace.ToggleSpeed(speeds[slot]);
+                };
+                speedButtons[slot] = toggle;
+                grid.Controls.Add(toggle, 0, gridRow);
                 var rate = new SpeedEditor { Minimum = 0.1m, Maximum = 16m, DecimalPlaces = 2,
                     Increment = 0.25m, Value = speeds[slot], Width = 5 * em, Anchor = AnchorStyles.Left,
                     AccessibleName = actions[row] + "游戏倍率" };
                 profileEditors[clicks.Length + slot] = rate;
-                rate.ValueChanged += delegate { speeds[slot] = rate.Value; if (!restoringProfile) SaveSettings(); };
+                rate.ValueChanged += delegate
+                {
+                    speeds[slot] = rate.Value;
+                    RefreshSpeedButton(slot);
+                    if (!restoringProfile) SaveSettings();
+                };
                 grid.Controls.Add(rate, 2, gridRow);
+                RefreshSpeedButton(slot);
             }
         }
         var stops = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -478,6 +503,7 @@ internal sealed partial class AssistantWindow : Form
         {
             currentGame = context;
             currentSpeed = rate;
+            for (int i = 0; i < speeds.Length; i++) RefreshSpeedButton(i);
             readout.SetReading(context, rate);
             if (floatingReadout != null) floatingReadout.SetReading(context, rate);
         };
@@ -500,8 +526,21 @@ internal sealed partial class AssistantWindow : Form
         ceWorkspace.SpeedFeedback += delegate(string text) { notice.Text = text; };
         notice.Margin = new Padding(0, em / 5, 0, em / 5);
         grid.SetColumnSpan(notice, 4);
+        ShowSpeedRows(speedCount);
         grid.ResumeLayout(true);
         Size natural = grid.PreferredSize;
+        // The grid only measures visible rows after leaving the settings page.
+        inputs.VisibleChanged += delegate
+        {
+            if (!fitSpeedRows || !inputs.Visible) return;
+            fitSpeedRows = false;
+            if (WindowState != FormWindowState.Normal) return;
+            Rectangle area = Screen.FromControl(this).WorkingArea;
+            int needed = grid.PreferredSize.Height + menu.Height + speed.Height + Height - ClientSize.Height + em;
+            int height = Math.Min(needed, area.Height);
+            if (height > Height)
+                SetBounds(Left, Math.Min(Top, area.Bottom - height), Width, height);
+        };
         // Wrap spanning text to the viewport; only the actual control columns require scrolling.
         inputPane.ClientSizeChanged += delegate
         {
@@ -603,28 +642,221 @@ internal sealed partial class AssistantWindow : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    private void RefreshSpeedButton(int slot)
+    {
+        var button = speedButtons[slot];
+        bool active = speeds[slot] != 1m && ceWorkspace.CurrentRate == speeds[slot];
+        button.Text = active ? "恢复 1×" : button.Tag + "  " + speeds[slot].ToString("0.##") + "×";
+        button.BackColor = active ? Color.Firebrick : Color.White;
+        button.ForeColor = active ? Color.White : Teal;
+        button.FlatAppearance.BorderColor = active ? Color.Firebrick : Teal;
+    }
+
+    private void ShowSpeedRows(int count)
+    {
+        if (count > speedCount && !inputs.Visible) fitSpeedRows = true;
+        speedCount = count;
+        speedCountBox.SelectedItem = count;
+        Control grid = speedButtons[0].Parent;
+        grid.SuspendLayout();
+        for (int i = 0; i < speeds.Length; i++)
+        {
+            int row = Actions.FirstSpeed + i;
+            speedButtons[i].Visible = selectors[row].Visible = statuses[row].Visible =
+                profileEditors[clicks.Length + i].Visible = i < count;
+        }
+        grid.ResumeLayout(true);
+    }
+
+    private void ChangeSpeedCount(int count)
+    {
+        CancelCapture();
+        int oldEnd = ActiveRows;
+        ShowSpeedRows(count);
+        for (int row = ActiveRows; row < oldEnd; row++)
+        {
+            Unregister(binding[row]);
+            binding[row] = -1;
+        }
+        if (keyboardHook != IntPtr.Zero)
+            for (int row = oldEnd; row < ActiveRows; row++) binding[row] = Register(keys[row]);
+        UpdateStatus();
+        profileNotice.Text = SaveSettings() ? "已切换为 " + count + " 档。" : notice.Text;
+    }
+
+    private const string CeDownload = "https://www.cheatengine.org/downloads.php";
+    private const string ScriptDownload = "https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua";
+    private const string CeHistory = "https://github.com/cheat-engine/cheat-engine/releases/tag/";
+
+    private LinkLabel SetupLink(string text, Action action)
+    {
+        var link = new LinkLabel { Text = text, AutoSize = true, LinkColor = Teal,
+            Margin = new Padding(Font.Height / 2, 2, 0, 2), Anchor = AnchorStyles.Left };
+        link.LinkClicked += delegate { action(); };
+        return link;
+    }
+
+    private LinkLabel WebLink(string text, string url, Label hint)
+    {
+        return SetupLink(text, delegate
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                hint.Text = "无法打开浏览器，请手动访问 " + url;
+                hint.ForeColor = Color.Firebrick;
+            }
+        });
+    }
+
+    private void ShowCeGuide()
+    {
+        int em = Font.Height;
+        Rectangle area = Screen.FromControl(this).WorkingArea;
+        using (var guide = new Form { Text = "CE 连接教程", Font = Font, BackColor = Color.White,
+            AutoScaleMode = AutoScaleMode.None, ShowInTaskbar = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent, Icon = Icon,
+            ClientSize = new Size(Math.Min(28 * em, area.Width - 2 * em), Math.Min(29 * em, area.Height - 4 * em)) })
+        {
+            var body = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, WrapContents = false,
+                FlowDirection = FlowDirection.TopDown, Padding = new Padding(em, em / 2, em, em) };
+            int width = guide.ClientSize.Width - 3 * em - SystemInformation.VerticalScrollBarWidth;
+            var hint = new Label { AutoSize = true, ForeColor = Muted, MaximumSize = new Size(width, 0) };
+            Action<string, string> step = delegate(string title, string detail)
+            {
+                body.Controls.Add(new Label { Text = title, ForeColor = Ink, Font = new Font(Font, FontStyle.Bold),
+                    AutoSize = true, Margin = new Padding(3, em / 2, 3, 4) });
+                body.Controls.Add(new Label { Text = detail, ForeColor = Ink, MaximumSize = new Size(width, 0),
+                    AutoSize = true, UseMnemonic = false });
+            };
+            step("1   安装 Windows 64 位 CE", "推荐 7.7。7.4 已实测，7.5 仅核对过接口。旧版发布页可能只提供源码。已安装可跳过。");
+            var links = new FlowLayoutPanel { AutoSize = true, MaximumSize = new Size(width, 0) };
+            links.Controls.Add(WebLink("官网下载 CE", CeDownload, hint));
+            links.Controls.Add(WebLink("7.5 发布页", CeHistory + "7.5", hint));
+            links.Controls.Add(WebLink("7.4 发布页", CeHistory + "7.4", hint));
+            body.Controls.Add(links);
+            step("2   放好助手配套脚本", "将 GameHoldStatus.lua 放进 CE 安装目录下的 autorun 文件夹，保留 .lua 后缀。每个 CE 版本都要单独放一份。");
+            body.Controls.Add(WebLink("下载 GameHoldStatus.lua", ScriptDownload, hint));
+            step("3   装在其他盘，或未检测到 CE", "在「设置 → CE 版本」点击「选择 CE…」，选中安装目录里的 cheatengine-x86_64.exe。也可选同目录的 Cheat Engine.exe。选好后会记住路径，改回「自动选择」即可清除。");
+            step("4   连接游戏", "点击「连接 CE」，再点 CE 左上角的电脑图标，选中正在运行的游戏。助手显示进程名和倍率后就可以切换档位。");
+            step("仍然连不上？", "更换路径或补装脚本后，若 CE 已启动，请保存工作并重启助手。若加载模块时报错，可尝试纯英文安装路径。仅在 Windows 提示需要提升权限时，以管理员身份重新运行助手。");
+            body.Controls.Add(hint);
+            var close = new Button { Text = "关闭", DialogResult = DialogResult.Cancel,
+                Dock = DockStyle.Bottom, Height = 2 * em, FlatStyle = FlatStyle.Flat, BackColor = Teal, ForeColor = Color.White };
+            guide.Controls.Add(body);
+            guide.Controls.Add(close);
+            guide.CancelButton = close;
+            guide.ShowDialog(this);
+        }
+    }
+
+    private void AddCeOptions(FlowLayoutPanel options)
+    {
+        int em = Font.Height;
+        var hint = new Label { AutoSize = true, MaximumSize = new Size(21 * em, 0), ForeColor = Muted,
+            Margin = new Padding(3, 4, 3, em / 2) };
+        var header = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        header.Controls.Add(new Label { Text = "CE 版本", AutoSize = true, Font = new Font(Font, FontStyle.Bold),
+            Anchor = AnchorStyles.Left });
+        header.Controls.Add(SetupLink("连接教程", ShowCeGuide));
+        header.Controls.Add(WebLink("下载 CE", CeDownload, hint));
+        header.Controls.Add(WebLink("配套脚本", ScriptDownload, hint));
+        options.Controls.Add(header);
+
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        var versions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 11 * em,
+            Anchor = AnchorStyles.Left, AccessibleName = "CE 版本" };
+        versions.Items.Add("自动选择（优先新版）");
+        versions.Items.AddRange(CeWorkspace.Versions);
+        row.Controls.Add(versions);
+        options.Controls.Add(row);
+        var path = new TextBox { ReadOnly = true, Multiline = true, Width = 21 * em, AccessibleName = "CE 程序路径",
+            BackColor = Color.WhiteSmoke, ForeColor = Muted, BorderStyle = BorderStyle.FixedSingle };
+        options.Controls.Add(path);
+        options.Controls.Add(hint);
+        Func<string> refresh = delegate
+        {
+            Version version;
+            string issue;
+            string exe = ceWorkspace.ResolveEngine(out version, out issue);
+            bool custom = !string.IsNullOrEmpty(cePath);
+            int index = CeWorkspace.Versions.Length + 1;
+            if (versions.Items.Count > index) versions.Items.RemoveAt(index);
+            if (custom) versions.Items.Add("自定义路径" + (version == null ? "" : " · " + version));
+            versions.SelectedIndex = custom ? index : Array.IndexOf(CeWorkspace.Versions, ceVersion) + 1;
+            path.Text = custom ? cePath : exe;
+            int lines = path.GetLineFromCharIndex(path.TextLength) + 1;
+            path.Height = Math.Max(lines, 1) * em + 8;
+            path.Visible = path.TextLength > 0;
+            hint.ForeColor = exe == null ? Color.Firebrick : Muted;
+            hint.Text = issue ?? ("已检测到 CE " + version + "。更改后下次启动 CE 生效。");
+            return exe;
+        };
+        Action save = delegate
+        {
+            ceWorkspace.CustomPath = cePath;
+            ceWorkspace.PreferredVersion = ceVersion;
+            refresh();
+            if (!SaveSettings()) hint.Text = notice.Text;
+        };
+        versions.SelectionChangeCommitted += delegate
+        {
+            if (versions.SelectedIndex > CeWorkspace.Versions.Length) return;
+            ceVersion = versions.SelectedIndex == 0 ? null : CeWorkspace.Versions[versions.SelectedIndex - 1];
+            cePath = null;
+            save();
+        };
+        ProfileButton(row, "选择 CE…", delegate
+        {
+            using (var picker = new OpenFileDialog { Title = "选择 CE 安装目录中的 64 位程序",
+                Filter = "Cheat Engine|cheatengine-x86_64.exe;Cheat Engine.exe", RestoreDirectory = true })
+            {
+                if (File.Exists(path.Text)) picker.InitialDirectory = Path.GetDirectoryName(path.Text);
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                string file = Path.Combine(Path.GetDirectoryName(picker.FileName), CeWorkspace.EngineFile);
+                Version version;
+                string issue;
+                CeWorkspace.InspectEngine(file, out version, out issue);
+                if (version == null) { hint.ForeColor = Color.Firebrick; hint.Text = issue; return; }
+                cePath = file;
+                ceVersion = null;
+                save();
+            }
+        });
+        ProfileButton(row, "连接 CE", delegate
+        {
+            string exe = refresh();
+            if (exe == null) return;
+            if (ceWorkspace.Running && !string.Equals(ceWorkspace.RunningPath, exe, StringComparison.OrdinalIgnoreCase))
+            {
+                hint.Text = "CE 已启动。如需换版本或路径，请保存工作并重启助手。";
+                return;
+            }
+            if (cePosition == CePosition.Tab) gameTab.Checked = true;
+            else
+            {
+                if (sidebarCollapsed) ToggleSidebar();
+                inputTab.Checked = true;
+                ceWorkspace.StartEngine();
+            }
+        });
+        options.VisibleChanged += delegate { if (options.Visible) refresh(); };
+    }
+
     private Panel CreateSettingsPage()
     {
         var page = new Panel { Dock = DockStyle.Fill, Visible = false, BackColor = Color.White, AutoScroll = true };
         var options = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, Padding = new Padding(Font.Height) };
         page.Controls.Add(options);
-        options.Controls.Add(new Label { Text = "CE 版本", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
-        var versions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 11 * Font.Height,
-            AccessibleName = "CE 版本" };
-        versions.Items.Add("自动选择（优先新版）");
-        versions.Items.AddRange(CeWorkspace.Versions);
-        versions.SelectedIndex = Array.IndexOf(CeWorkspace.Versions, ceVersion) + 1;
-        options.Controls.Add(versions);
-        var versionHint = new Label { Text = "更改后，下次启动 CE 时生效。", AutoSize = true,
-            ForeColor = Muted, Margin = new Padding(3, 0, 3, Font.Height / 2) };
-        options.Controls.Add(versionHint);
-        versions.SelectionChangeCommitted += delegate
-        {
-            ceVersion = versions.SelectedIndex == 0 ? null : (string)versions.SelectedItem;
-            ceWorkspace.PreferredVersion = ceVersion;
-            versionHint.Text = SaveSettings() ? "已保存，下次启动 CE 时生效。" : notice.Text;
-        };
+        options.Controls.Add(new Label { Text = "游戏变速档位数量", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
+        speedCountBox.Items.AddRange(new object[] { 3, 5, 8 });
+        speedCountBox.Width = 11 * Font.Height;
+        speedCountBox.Margin = new Padding(3, 3, 3, Font.Height);
+        speedCountBox.SelectedItem = speedCount;
+        speedCountBox.SelectionChangeCommitted += delegate { ChangeSpeedCount((int)speedCountBox.SelectedItem); };
+        options.Controls.Add(speedCountBox);
+        AddCeOptions(options);
         options.Controls.Add(new Label { Text = "CE 显示位置", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
         string[] names = { "主界面右侧", "主界面左侧", "独立标签页" };
         foreach (CePosition position in Enum.GetValues(typeof(CePosition)))
@@ -779,12 +1011,30 @@ internal sealed partial class AssistantWindow : Form
         return label;
     }
 
+    private static int ReadSpeedCount(ref string[] lines)
+    {
+        const string prefix = "SpeedCount=";
+        if (lines.Length == 0 || !lines[lines.Length - 1].StartsWith(prefix, StringComparison.Ordinal)) return 0;
+        int count;
+        if (!int.TryParse(lines[lines.Length - 1].Substring(prefix.Length), out count)
+            || (count != 3 && count != 5 && count != 8)) throw new InvalidDataException();
+        Array.Resize(ref lines, lines.Length - 1);
+        return count;
+    }
+
     private void LoadKeys()
     {
         try
         {
             if (!File.Exists(settings)) return;
             string[] lines = File.ReadAllLines(settings);
+            const string pathPrefix = "CePath=";
+            if (lines.Length > 0 && lines[lines.Length - 1].StartsWith(pathPrefix, StringComparison.Ordinal))
+            {
+                cePath = lines[lines.Length - 1].Substring(pathPrefix.Length);
+                Array.Resize(ref lines, lines.Length - 1);
+            }
+            int count = ReadSpeedCount(ref lines);
             const string versionPrefix = "CeVersion=";
             if (lines.Length > 0 && lines[lines.Length - 1].StartsWith(versionPrefix, StringComparison.Ordinal))
             {
@@ -812,9 +1062,11 @@ internal sealed partial class AssistantWindow : Form
             bool[] present = new bool[keys.Length];
             bool legacy = lines.Length == 3;
             const int oldFirstSpeed = 7;
-            int speedFormatKeys = lines.Length - clicks.Length - speeds.Length;
-            bool oldSpeedFormat = speedFormatKeys == oldFirstSpeed + speeds.Length;
-            bool withSpeeds = oldSpeedFormat || speedFormatKeys == keys.Length;
+            int storedSpeeds = count == 0 ? 3 : speeds.Length;
+            int speedFormatKeys = lines.Length - clicks.Length - storedSpeeds;
+            if (count != 0 && speedFormatKeys != keys.Length) { readFailed = true; return; }
+            bool oldSpeedFormat = speedFormatKeys == oldFirstSpeed + storedSpeeds;
+            bool withSpeeds = oldSpeedFormat || speedFormatKeys == Actions.FirstSpeed + storedSpeeds;
             int keyCount = legacy ? 3 : withSpeeds ? speedFormatKeys : lines.Length - clicks.Length;
             if (!legacy && !withSpeeds && keyCount != Actions.Visibility && keyCount != oldFirstSpeed) { readFailed = true; return; }
             for (int i = 0; i < keyCount; i++)
@@ -845,14 +1097,16 @@ internal sealed partial class AssistantWindow : Form
                 }
             }
             parsed.CopyTo(keys, 0);
+            if (count != 0) speedCount = count;
             if (withSpeeds)
-                for (int i = 0; i < speeds.Length; i++)
+                for (int i = 0; i < storedSpeeds; i++)
                 {
                     decimal rate;
                     if (decimal.TryParse(lines[keyCount + clicks.Length + i], NumberStyles.Number, CultureInfo.InvariantCulture, out rate)
                         && rate >= 0.1m && rate <= 16m) speeds[i] = decimal.Round(rate, 2);
                 }
         }
+        catch (InvalidDataException) { readFailed = true; }
         catch (IOException) { readFailed = true; }
         catch (UnauthorizedAccessException) { readFailed = true; }
     }
@@ -868,6 +1122,8 @@ internal sealed partial class AssistantWindow : Form
             lines.Add("CePosition=" + cePosition);
             lines.Add("MenuPosition=" + menuPosition);
             if (ceVersion != null) lines.Add("CeVersion=" + ceVersion);
+            lines.Add("SpeedCount=" + speedCount);
+            if (!string.IsNullOrEmpty(cePath)) lines.Add("CePath=" + cePath);
             File.WriteAllLines(temp, lines);
             if (File.Exists(settings)) File.Replace(temp, settings, null);
             else File.Move(temp, settings);
@@ -913,10 +1169,10 @@ internal sealed partial class AssistantWindow : Form
         }
         foreach (Keys key in ModifierKeysTracked)
             if (NativeInput.GetAsyncKeyState((int)key) < 0) pressedModifiers.Add(key);
-        for (int i = 0; i < keys.Length; i++) binding[i] = Register(keys[i]);
+        for (int i = 0; i < ActiveRows; i++) binding[i] = Register(keys[i]);
         UpdateStatus();
         notice.Text = readFailed ? "无法读取原配置，已使用默认快捷键。" : "左键点击快捷键可改键，右键点击可解绑。";
-        for (int i = 0; i < keys.Length; i++)
+        for (int i = 0; i < ActiveRows; i++)
             if (keys[i] != Keys.None && binding[i] < 0) notice.Text = "有快捷键被占用，请在对应行换一个键。";
     }
 
@@ -952,14 +1208,20 @@ internal sealed partial class AssistantWindow : Form
         if (!Supported(next)) { notice.Text = "此按键不支持。点击快捷键可重新设置。"; return; }
         if (next == keys[row] && binding[row] >= 0) { notice.Text = "快捷键已确认。"; return; }
         int existing = Array.IndexOf(keys, next);
-        int id = existing >= 0 && existing != row ? -1 : Register(next);
+        int id = existing >= 0 && existing < ActiveRows && existing != row ? -1 : Register(next);
         if (id < 0) { notice.Text = "组合键已被占用，原快捷键仍然有效。"; return; }
+        if (existing >= ActiveRows)
+        {
+            keys[existing] = Keys.None;
+            selectors[existing].Text = Display(Keys.None);
+        }
         Unregister(binding[row]);
         binding[row] = id;
         keys[row] = next;
         selectors[row].Text = Display(next);
         UpdateStatus();
-        SaveSettings();
+        if (SaveSettings() && existing >= ActiveRows)
+            notice.Text = "已将隐藏档位 " + (existing - Actions.FirstSpeed + 1) + " 的快捷键移至当前操作。";
     }
 
     private IntPtr OnKeyboard(int code, IntPtr message, IntPtr data)
@@ -1120,7 +1382,7 @@ internal sealed partial class AssistantWindow : Form
         if (m.Msg == ShortcutMessage)
         {
             int row = m.LParam.ToInt32();
-            if (profileDialogOpen || captureRow >= 0 || row < 0 || row >= keys.Length || keys[row] != (Keys)m.WParam.ToInt32()) return;
+            if (profileDialogOpen || captureRow >= 0 || row < 0 || row >= ActiveRows || keys[row] != (Keys)m.WParam.ToInt32()) return;
             if (row == Actions.Visibility)
             {
                 if (!Visible || WindowState == FormWindowState.Minimized) ShowAssistant();

@@ -2,15 +2,17 @@
 
 一个用全局快捷键控制鼠标长按、连点和左 Ctrl 长按的 Windows 小工具。需要游戏调速时，可以把本机的 Cheat Engine（CE）放在助手侧栏，用快捷键切换倍速。
 
-**[下载 Windows 免安装版](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [下载可选 CE 配套脚本](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua) · [CE 版本兼容性](#ce-版本兼容性) · [更新日志](CHANGELOG.md)
+**[下载 Windows 免安装版](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldAssistant.exe)** · [下载可选 CE 配套脚本](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua) · [变速档位](#变速档位) · [CE 连接教程](#ce-连接教程) · [版本兼容性](#ce-版本兼容性) · [更新日志](CHANGELOG.md)
 
-![主界面：左侧为简体中文 CE 面板，右侧为长按、连点、三个倍速档位和当前倍率](docs/images/game-hold-assistant-zh-CN.png)
+![主界面左侧为简体中文 CE 面板，右侧为长按、连点、八个变速按钮和当前倍率](docs/images/game-hold-assistant-zh-CN.png)
+
+图中展示了 8 档和自定义快捷键。首次打开默认显示 3 档，默认按键见[快捷键表](#默认快捷键)。
 
 ## 开始使用
 
 将 `GameHoldAssistant.exe` 放进可写入的文件夹，双击打开，再切换到游戏。按一次快捷键启动长按或连点，再按一次停止。正在运行的操作会显示为红色。点击频率可分别设置为每分钟 1–1200 次，首次运行时各为 120 次。
 
-升级时，退出旧版助手，把新版 exe 放回原来的文件夹。保留旁边的 `快捷键.ini` 和已有的 `快捷键.记录*.ini` 文件，即可沿用自己的设置。已安装 v1.1.0 配套脚本的 CE 目录无需重复安装。
+升级时，退出旧版助手，把新版 exe 放回原来的文件夹。保留旁边的 `快捷键.ini` 和已有的 `快捷键.记录*.ini` 文件，即可沿用自己的设置。从 v1.2.0 升级可继续使用原来的 CE 配套脚本。
 
 ## 默认快捷键
 
@@ -22,23 +24,52 @@
 | 停止变速，恢复 1× | Ctrl + S |
 | 全部停止（连点、长按和变速） | Ctrl + Alt + S |
 | 显示 / 隐藏助手 | Alt + X |
-| 倍速档位一 / 二 / 三 | Ctrl + 1 / Ctrl + 2 / Ctrl + 3 |
+| 倍速档位一至八（默认显示前三档） | Ctrl + 1 至 Ctrl + 8，按显示的档位启用 |
 
 左键点击快捷键框，再按想用的按键组合即可改键。右键点击可解绑，录入中按 Esc 可取消。窗口隐藏后，全局快捷键仍然有效；也可以双击通知区域的助手图标恢复窗口。
+
+## 变速档位
+
+先[连接 CE 并选择游戏](#ce-连接教程)，再到「设置 → 游戏变速档位数量」选择 **3、5 或 8 档**。回到「长按与连点」，即可在「游戏倍速」里修改每档的倍率和快捷键。倍率范围为 0.10×–16.00×。
+
+| 显示档数 | 初始倍率 | 默认快捷键 |
+| --- | --- | --- |
+| 3 档 | 1×、2×、4× | Ctrl + 1 至 Ctrl + 3 |
+| 5 档 | 前三档，再加 6×、8× | Ctrl + 1 至 Ctrl + 5 |
+| 8 档 | 前五档，再加 10×、12×、16× | Ctrl + 1 至 Ctrl + 8 |
+
+- **鼠标切换**　点击「档位二 2×」，CE 确认后按钮变红并显示「恢复 1×」。再点一次恢复原速，也可以直接点另一档。
+- **键盘切换**　档位快捷键直接设为对应倍率。按默认的 Ctrl + S 停止变速并恢复 1×。主面板和独立窗口都会显示 CE 读回的倍率及进程名。
+- **减少档位**　例如从 8 档改为 3 档，第 4 至 8 档的快捷键会停用，倍率和按键设置会保留。如果把其中的按键分配给其他操作，原档位就会解除绑定。
 
 ## 设置与记录
 
 在「设置 → CE 版本」中，可保留「自动选择（优先新版）」，也可指定 7.7、7.5 或 7.4。选择会自动保存，下次启动 CE 时生效。指定版本不可用时，助手会显示原因，保留你的选择。
 
-![新版设置页，包含 CE 版本选择、显示位置、顶部菜单位置、三条快捷键记录和重置按钮](docs/images/settings.png)
+![设置页可选择档位数量、CE 版本和路径，打开连接教程，并管理三套配置](docs/images/settings.png)
 
-最多可以保存三套配置，分别命名。每条记录包括全部快捷键及未绑定项、左右键点击频率和三个倍速档位。覆盖或读取前会弹出静音确认框。读取早期仅含快捷键的记录时，会沿用当前频率和档位。
+最多可以保存三套配置，分别命名。每条记录包括全部快捷键及未绑定项、左右键点击频率、显示的档位数和所有倍率。覆盖或读取前会弹出静音确认框。旧版三档记录只更新前三档，读取早期仅含快捷键的记录时，会沿用当前频率和倍率。
 
 “重置快捷键”可恢复上表中的默认绑定，保留点击频率、倍率和已存记录。如果目标快捷键被其他程序占用，助手会提示具体组合并保留当前绑定。
 
-## 可选的 CE 集成
+## CE 连接教程
 
-长按和连点无需安装 CE。要使用调速和数值面板，请另行安装 Windows 64 位 Cheat Engine。
+仅使用长按和连点时，下载助手即可。需要调速或数值面板时，可在「设置 → CE 版本 → 连接教程」随时查看以下步骤。
+
+1. **安装 CE**　从 [CE 官网](https://www.cheatengine.org/downloads.php) 下载 Windows 64 位版，推荐 7.7。已安装可跳过。也可查看 [7.5 发布页](https://github.com/cheat-engine/cheat-engine/releases/tag/7.5) 和 [7.4 发布页](https://github.com/cheat-engine/cheat-engine/releases/tag/7.4)，旧版页面可能只提供源码。
+2. **放好脚本**　下载 [GameHoldStatus.lua](https://github.com/byowenwen/game-hold-assistant/releases/latest/download/GameHoldStatus.lua)，放入 CE 安装目录下的 `autorun` 文件夹。保留 `.lua` 后缀。每个要使用的 CE 版本各放一份。
+3. **确认路径**　打开「设置 → CE 版本」查看检测结果。助手默认检查 `C:\Program Files` 下的 `Cheat Engine`、`Cheat Engine 7.7`、`Cheat Engine 7.5` 和 `Cheat Engine 7.4` 目录，优先使用已放好脚本的最高版本。
+4. **连接游戏**　点击「连接 CE」，再点 CE 左上角的电脑图标，选择正在运行的单机游戏进程。看到进程名和当前倍率后，即可[切换档位](#变速档位)。
+
+### 装在其他盘或没有检测到 CE
+
+以 `D:\Games\Cheat Engine` 为例，点击「选择 CE…」后选中 `D:\Games\Cheat Engine\cheatengine-x86_64.exe`。也可以选择同目录下的 `Cheat Engine.exe`，助手会查找旁边的 64 位程序。脚本应位于 `D:\Games\Cheat Engine\autorun\GameHoldStatus.lua`。
+
+助手会记住自定义路径，切回「自动选择」即可清除。如果更换路径或补装脚本时 CE 已经启动，请先保存工作并重启助手。若 CE 提示模块加载失败，可尝试使用纯英文安装路径。
+
+![助手内置的 CE 连接教程](docs/images/ce-guide.png)
+
+在「设置」里可以把 CE 放在左侧、右侧或独立标签页。分栏时拖动分隔线可调宽度，点击「收起 CE / 展开 CE」会保留当前会话。顶部菜单可靠左、靠右，也可跟随分隔线贴在助手一侧。
 
 ### CE 版本兼容性
 
@@ -49,16 +80,6 @@
 | **7.7**（7.7.0.10621） | 实测通过。已验证面板嵌入、进程识别、切换 2× 和 4×、恢复 1× 及退出 |
 | **7.5** | 已适配版本选择，核对了官方 Lua 接口和界面控件，**尚未实机验证** |
 | **7.4**（7.4.0.7301） | 与 7.7 相同的测试均通过。若 Windows 提示需要提升权限，请右键以管理员身份运行助手 |
-
-### 连接与使用
-
-助手会检查 `C:\Program Files` 下的 `Cheat Engine`、`Cheat Engine 7.7`、`Cheat Engine 7.5` 和 `Cheat Engine 7.4` 目录。自动模式会按程序文件的实际版本，优先选择已放好配套脚本的最高版本。
-
-1. 从同一个 Release 下载 `GameHoldStatus.lua`，放入要使用的每个 CE 安装目录的 `autorun` 文件夹，例如 `C:\Program Files\Cheat Engine 7.5\autorun\`。放好脚本后，重新打开助手。
-2. 点击 CE 面板左上角的电脑图标，选择正在运行的单机游戏进程。数值扫描与编辑可在这个面板内操作。
-3. 在助手中设置三个档位的倍率（0.10×–16.00×），用对应快捷键切换。主面板和独立置顶窗口都会以大字显示 CE 读回的倍率，下方显示进程名。
-
-在“设置”里可以把 CE 放在左侧、右侧或独立标签页。分栏时拖动分隔线可调宽度，点击“收起 CE / 展开 CE”会保留当前会话。顶部菜单可靠左、靠右，也可跟随分隔线贴在助手一侧。
 
 ## 从源码构建
 
