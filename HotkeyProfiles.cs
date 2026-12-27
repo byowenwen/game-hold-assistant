@@ -50,21 +50,26 @@ internal sealed partial class AssistantWindow
         if (SaveSettings()) notice.Text = "快捷键已解绑。";
     }
 
-    private void AddProfileControls(FlowLayoutPanel options)
+    private void AddProfileControls(TableLayoutPanel options)
     {
-        options.Controls.Add(new Label { Text = "快捷键记录", AutoSize = true,
-            Margin = new Padding(3, Font.Height, 3, 3), Font = new Font(Font, FontStyle.Bold) });
+        options.Controls.Add(SettingsTitle("快捷键记录"));
         for (int i = 1; i <= 3; i++)
         {
             var slot = new ProfileSlot { Path = Path.ChangeExtension(settings, "记录" + i + ".ini"), Name = "记录 " + i };
-            var row = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false };
+            var row = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 4,
+                Margin = new Padding(0, 0, 0, Font.Height / 5) };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int col = 1; col < 4; col++) row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             slot.Label.AutoEllipsis = true;
-            slot.Label.Width = Font.Height * 7;
-            slot.Label.Anchor = AnchorStyles.Left;
+            slot.Label.Height = Font.Height + 4;
+            slot.Label.TextAlign = ContentAlignment.MiddleLeft;
+            slot.Label.Margin = Padding.Empty;
+            slot.Label.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             row.Controls.Add(slot.Label);
-            slot.Save = ProfileButton(row, "保存", delegate { SaveProfile(slot); });
-            slot.Load = ProfileButton(row, "读取", delegate { LoadProfile(slot); });
-            slot.Rename = ProfileButton(row, "改名", delegate { RenameProfile(slot); });
+            slot.Save = SettingButton("保存", delegate { SaveProfile(slot); });
+            slot.Load = SettingButton("读取", delegate { LoadProfile(slot); });
+            slot.Rename = SettingButton("改名", delegate { RenameProfile(slot); });
+            row.Controls.AddRange(new Control[] { slot.Save, slot.Load, slot.Rename });
             options.Controls.Add(row);
             try
             {
@@ -108,18 +113,16 @@ internal sealed partial class AssistantWindow
             }
             RefreshSlot(slot);
         }
-        ProfileButton(options, "重置快捷键", ResetHotkeys);
-        profileNotice.MaximumSize = new Size(19 * Font.Height, 0);
+        var reset = SettingButton("重置快捷键", ResetHotkeys);
+        reset.Anchor = AnchorStyles.Left;
+        reset.Margin = new Padding(0, Font.Height / 3, 0, 0);
+        options.Controls.Add(reset);
+        profileNotice.Dock = DockStyle.Top;
+        profileNotice.Margin = new Padding(0, Font.Height / 3, 0, 0);
         profileNotice.ForeColor = Muted;
+        profileNotice.TextChanged += delegate { profileNotice.Visible = profileNotice.Text.Length > 0; };
+        profileNotice.Visible = profileNotice.Text.Length > 0;
         options.Controls.Add(profileNotice);
-    }
-
-    private static Button ProfileButton(FlowLayoutPanel row, string text, Action action)
-    {
-        var button = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
-        button.Click += delegate { action(); };
-        row.Controls.Add(button);
-        return button;
     }
 
     private static void RefreshSlot(ProfileSlot slot)
@@ -208,6 +211,12 @@ internal sealed partial class AssistantWindow
         {
             Keys chord = target[i];
             if (i >= Actions.FirstSpeed + count) { next[i] = -1; continue; }
+            if (FindScriptKey(chord) != null)
+            {
+                acquired.ForEach(Unregister);
+                profileNotice.Text = Display(chord) + " 已用于脚本，请先更改脚本快捷键。";
+                return;
+            }
             int old = Array.IndexOf(keys, chord);
             next[i] = old >= 0 ? binding[old] : -1;
             if (chord == Keys.None || next[i] >= 0) continue;

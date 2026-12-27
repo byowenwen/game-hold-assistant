@@ -70,7 +70,7 @@ internal static class NativeInput
     }
 
     [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint SendInput(uint count, ref Input input, int size);
+    internal static extern uint SendInput(uint count, ref Input input, int size);
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
@@ -367,7 +367,7 @@ internal sealed partial class AssistantWindow : Form
         grid.ColumnCount = 4;
         int speedHeading = 3 + Actions.FirstSpeed;
         int footerRow = speedHeading + 1 + speeds.Length;
-        grid.RowCount = footerRow + 3;
+        grid.RowCount = footerRow + 4;
         for (int col = 0; col < grid.ColumnCount; col++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (int row = 0; row < grid.RowCount; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var speed = new Label { Text = "CE 未连接", Dock = DockStyle.Bottom,
@@ -382,13 +382,15 @@ internal sealed partial class AssistantWindow : Form
         ceWorkspace.BackColor = SystemColors.Control;
         game.Controls.Add(ceWorkspace);
         Panel settingsPage = CreateSettingsPage();
+        Panel recordingPage = MacroPage();
+        InitMacros();
         var pages = new Panel { Dock = DockStyle.Fill, TabIndex = 1 };
-        pages.Controls.AddRange(new Control[] { inputs, game, settingsPage });
+        pages.Controls.AddRange(new Control[] { inputs, game, recordingPage, settingsPage });
         pages.Controls.Add(menu);
         menu.BringToFront();
         menu.SizeChanged += delegate
         {
-            game.Padding = settingsPage.Padding = new Padding(0, menu.Height, 0, 0);
+            game.Padding = recordingPage.Padding = settingsPage.Padding = new Padding(0, menu.Height, 0, 0);
             AlignMenu();
         };
         pages.ClientSizeChanged += delegate { AlignMenu(); };
@@ -398,6 +400,7 @@ internal sealed partial class AssistantWindow : Form
         split.MouseCaptureChanged += delegate { AlignMenu(); };
         inputTab = AddTab("长按与连点", inputs);
         gameTab = AddTab("CE 变速与数值", game);
+        scriptTab = AddTab("脚本录制", recordingPage);
         AddTab("设置", settingsPage);
         sidebarToggle.Click += delegate { ToggleSidebar(); };
         menu.Controls.Add(sidebarToggle);
@@ -522,7 +525,10 @@ internal sealed partial class AssistantWindow : Form
             speedWindow.Show();
         };
         FormClosed += delegate { if (speedWindow != null) speedWindow.Close(); };
-        notice = AddLabel(grid, "", 0, footerRow + 2, 9, Muted, false);
+        grid.Controls.Add(pinnedPanel, 0, footerRow + 2);
+        grid.SetColumnSpan(pinnedPanel, 4);
+        RefreshPins();
+        notice = AddLabel(grid, "", 0, footerRow + 3, 9, Muted, false);
         ceWorkspace.SpeedFeedback += delegate(string text) { notice.Text = text; };
         notice.Margin = new Padding(0, em / 5, 0, em / 5);
         grid.SetColumnSpan(notice, 4);
@@ -584,7 +590,7 @@ internal sealed partial class AssistantWindow : Form
         var tab = new RadioButton { Text = title, Appearance = Appearance.Button, AutoSize = true,
             TextAlign = ContentAlignment.MiddleCenter, Margin = Padding.Empty, UseVisualStyleBackColor = true,
             AccessibleRole = AccessibleRole.PageTab };
-        tab.CheckedChanged += delegate { page.Visible = tab.Checked; };
+        tab.CheckedChanged += delegate { if (tab.Checked) CancelCapture(); page.Visible = tab.Checked; };
         menu.Controls.Add(tab);
         return tab;
     }
@@ -620,6 +626,11 @@ internal sealed partial class AssistantWindow : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (pickingWindow && (keyData & Keys.KeyCode) == Keys.Escape)
+        {
+            CancelWindowPick();
+            return true;
+        }
         if (keyData == (Keys.Control | Keys.Tab) || keyData == (Keys.Control | Keys.Shift | Keys.Tab))
         {
             int count = menu.Controls.Count;
@@ -681,7 +692,7 @@ internal sealed partial class AssistantWindow : Form
         if (keyboardHook != IntPtr.Zero)
             for (int row = oldEnd; row < ActiveRows; row++) binding[row] = Register(keys[row]);
         UpdateStatus();
-        profileNotice.Text = SaveSettings() ? "已切换为 " + count + " 档。" : notice.Text;
+        if (!SaveSettings()) profileNotice.Text = notice.Text;
     }
 
     private const string CeDownload = "https://www.cheatengine.org/downloads.php";
@@ -735,11 +746,11 @@ internal sealed partial class AssistantWindow : Form
             links.Controls.Add(WebLink("7.5 发布页", CeHistory + "7.5", hint));
             links.Controls.Add(WebLink("7.4 发布页", CeHistory + "7.4", hint));
             body.Controls.Add(links);
-            step("2   放好助手配套脚本", "将 GameHoldStatus.lua 放进 CE 安装目录下的 autorun 文件夹，保留 .lua 后缀。每个 CE 版本都要单独放一份。");
-            body.Controls.Add(WebLink("下载 GameHoldStatus.lua", ScriptDownload, hint));
-            step("3   装在其他盘，或未检测到 CE", "在「设置 → CE 版本」点击「选择 CE…」，选中安装目录里的 cheatengine-x86_64.exe。也可选同目录的 Cheat Engine.exe。选好后会记住路径，改回「自动选择」即可清除。");
-            step("4   连接游戏", "点击「连接 CE」，再点 CE 左上角的电脑图标，选中正在运行的游戏。助手显示进程名和倍率后就可以切换档位。");
-            step("仍然连不上？", "更换路径或补装脚本后，若 CE 已启动，请保存工作并重启助手。若加载模块时报错，可尝试纯英文安装路径。仅在 Windows 提示需要提升权限时，以管理员身份重新运行助手。");
+            step("2   选择并连接 CE", "在「设置 → CE 版本」点击「连接 CE」。若没有检测到，点击「选择 CE…」，选中安装目录里的 Cheat Engine.exe 或 cheatengine-x86_64.exe。助手会记住路径并连接。");
+            step("3   自动配置脚本", "助手已内置脚本，缺少时会自动放入 CE 的 autorun 文件夹。若 Windows 提示需要写入权限，请确认后允许。已有同名文件会保留。");
+            step("4   选择游戏", "点击 CE 左上角的电脑图标，选中正在运行的游戏。助手显示进程名和倍率后就可以切换档位。已启动的 CE 不会被强制关闭，切换路径后请保存工作并重启助手。");
+            step("自动配置失败？", "可重新点击「连接 CE」，或手动将 GameHoldStatus.lua 放入 CE 安装目录下的 autorun 文件夹。若加载模块时报错，可尝试纯英文安装路径。");
+            body.Controls.Add(WebLink("手动下载 GameHoldStatus.lua", ScriptDownload, hint));
             body.Controls.Add(hint);
             var close = new Button { Text = "关闭", DialogResult = DialogResult.Cancel,
                 Dock = DockStyle.Bottom, Height = 2 * em, FlatStyle = FlatStyle.Flat, BackColor = Teal, ForeColor = Color.White };
@@ -750,30 +761,118 @@ internal sealed partial class AssistantWindow : Form
         }
     }
 
-    private void AddCeOptions(FlowLayoutPanel options)
+    private void ConnectSelectedCe(string exe, Label hint)
+    {
+        bool missing = !File.Exists(CeScript.Destination(exe));
+        string issue;
+        if (!CeScript.Prepare(exe, out issue))
+        {
+            hint.ForeColor = Color.Firebrick;
+            hint.Text = issue;
+            return;
+        }
+        hint.ForeColor = Teal;
+        if (ceWorkspace.Running && (missing ||
+            !string.Equals(ceWorkspace.RunningPath, exe, StringComparison.OrdinalIgnoreCase)))
+        {
+            hint.Text = "配置已就绪。当前 CE 仍在运行，请保存工作并重启助手。";
+            return;
+        }
+        hint.Text = missing ? "已自动安装配套脚本。" : "配套脚本已就绪。";
+        if (cePosition == CePosition.Tab) gameTab.Checked = true;
+        else
+        {
+            if (sidebarCollapsed) ToggleSidebar();
+            inputTab.Checked = true;
+            ceWorkspace.StartEngine();
+        }
+    }
+
+    private TableLayoutPanel SettingsSection()
+    {
+        var section = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White, ForeColor = Ink, Padding = new Padding(Font.Height),
+            Margin = Padding.Empty, ColumnCount = 1, GrowStyle = TableLayoutPanelGrowStyle.AddRows };
+        section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        return section;
+    }
+
+    private Label SettingsTitle(string title)
+    {
+        return new Label { Text = title, AutoSize = true, Font = new Font(Font.FontFamily, 12, FontStyle.Bold),
+            ForeColor = Ink, Margin = new Padding(0, 0, 0, Font.Height / 2), Anchor = AnchorStyles.Left };
+    }
+
+    private Label SettingLabel(string title)
+    {
+        return new Label { Text = title, AutoSize = true, ForeColor = Muted, Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, Font.Height / 3, Font.Height / 2, Font.Height / 3) };
+    }
+
+    private Button SettingButton(string text, Action action, bool primary = false)
     {
         int em = Font.Height;
-        var hint = new Label { AutoSize = true, MaximumSize = new Size(21 * em, 0), ForeColor = Muted,
-            Margin = new Padding(3, 4, 3, em / 2) };
-        var header = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-        header.Controls.Add(new Label { Text = "CE 版本", AutoSize = true, Font = new Font(Font, FontStyle.Bold),
-            Anchor = AnchorStyles.Left });
+        var button = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlatStyle = FlatStyle.Flat, ForeColor = primary ? Color.White : Teal,
+            BackColor = primary ? Teal : Color.White, Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            Padding = new Padding(em / 3, em / 10, em / 3, em / 10), Margin = new Padding(em / 3, 3, 0, 3) };
+        button.FlatAppearance.BorderColor = primary ? Teal : Color.FromArgb(187, 209, 206);
+        button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(0, 85, 73) : Color.FromArgb(236, 248, 245);
+        button.Click += delegate { action(); };
+        return button;
+    }
+
+    private void AddCeOptions(TableLayoutPanel options)
+    {
+        int em = Font.Height;
+        options.ColumnCount = 3;
+        options.ColumnStyles.Insert(0, new ColumnStyle(SizeType.AutoSize));
+        options.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var hint = new Label { AutoSize = true, Dock = DockStyle.Top, ForeColor = Teal, UseMnemonic = false,
+            Padding = new Padding(em / 2, em / 3, em / 2, em / 3), Margin = new Padding(0, em / 2, 0, 0) };
+        hint.ForeColorChanged += delegate
+        {
+            hint.BackColor = hint.ForeColor == Color.Firebrick ? Color.FromArgb(255, 242, 240) : Color.FromArgb(236, 247, 244);
+        };
+        hint.BackColor = Color.FromArgb(236, 247, 244);
+        var title = SettingsTitle("CE 连接");
+        options.Controls.Add(title, 0, 0);
+        var header = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Right, WrapContents = false, Margin = new Padding(0, 0, 0, em / 2) };
         header.Controls.Add(SetupLink("连接教程", ShowCeGuide));
         header.Controls.Add(WebLink("下载 CE", CeDownload, hint));
-        header.Controls.Add(WebLink("配套脚本", ScriptDownload, hint));
-        options.Controls.Add(header);
-
-        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-        var versions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 11 * em,
-            Anchor = AnchorStyles.Left, AccessibleName = "CE 版本" };
+        options.Controls.Add(header, 1, 0);
+        options.SetColumnSpan(header, 2);
+        options.Controls.Add(SettingLabel("CE 版本"), 0, 1);
+        options.Controls.Add(SettingLabel("程序路径"), 0, 2);
+        var versions = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right, AccessibleName = "CE 版本" };
         versions.Items.Add("自动选择（优先新版）");
         versions.Items.AddRange(CeWorkspace.Versions);
-        row.Controls.Add(versions);
-        options.Controls.Add(row);
-        var path = new TextBox { ReadOnly = true, Multiline = true, Width = 21 * em, AccessibleName = "CE 程序路径",
-            BackColor = Color.WhiteSmoke, ForeColor = Muted, BorderStyle = BorderStyle.FixedSingle };
-        options.Controls.Add(path);
-        options.Controls.Add(hint);
+        options.Controls.Add(versions, 1, 1);
+        var path = new TextBox { ReadOnly = true, Multiline = true, AutoSize = false, AccessibleName = "CE 程序路径",
+            Anchor = AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.White,
+            ForeColor = Muted, BorderStyle = BorderStyle.None, Margin = new Padding(5, em / 3, 3, em / 3) };
+        options.Controls.Add(path, 1, 2);
+        options.Controls.Add(hint, 0, 3);
+        options.SetColumnSpan(hint, 3);
+        bool fitting = false;
+        Action fitPath = delegate
+        {
+            if (!path.Visible || fitting) return;
+            fitting = true;
+            path.BeginInvoke(new Action(delegate
+            {
+                fitting = false;
+                if (path.IsDisposed || !path.Visible) return;
+                int lines = path.GetLineFromCharIndex(path.TextLength) + 1;
+                path.MinimumSize = new Size(0, Math.Max(lines, 1) * em + 3);
+                path.Height = path.MinimumSize.Height;
+                options.PerformLayout();
+            }));
+        };
+        path.ClientSizeChanged += delegate { fitPath(); };
+        Button connect = null;
         Func<string> refresh = delegate
         {
             Version version;
@@ -784,20 +883,27 @@ internal sealed partial class AssistantWindow : Form
             if (versions.Items.Count > index) versions.Items.RemoveAt(index);
             if (custom) versions.Items.Add("自定义路径" + (version == null ? "" : " · " + version));
             versions.SelectedIndex = custom ? index : Array.IndexOf(CeWorkspace.Versions, ceVersion) + 1;
-            path.Text = custom ? cePath : exe;
-            int lines = path.GetLineFromCharIndex(path.TextLength) + 1;
-            path.Height = Math.Max(lines, 1) * em + 8;
-            path.Visible = path.TextLength > 0;
-            hint.ForeColor = exe == null ? Color.Firebrick : Muted;
-            hint.Text = issue ?? ("已检测到 CE " + version + "。更改后下次启动 CE 生效。");
+            path.Text = custom ? cePath : exe ?? "未选择";
+            fitPath();
+            bool running = ceWorkspace.Running;
+            bool same = running && string.Equals(ceWorkspace.RunningPath, exe, StringComparison.OrdinalIgnoreCase);
+            connect.Text = exe == null ? "重新检测" : same ? "查看 CE" : "连接 CE";
+            if (exe == null && !custom)
+                issue = "未找到 CE" + (ceVersion == null ? "" : " " + ceVersion) + "，请手动选择安装路径。";
+            hint.ForeColor = exe == null ? Color.Firebrick : Teal;
+            hint.Text = issue ?? (same ? "CE " + version + " 已启动    ·    配套脚本已就绪"
+                : running ? "已选择 CE " + version + "，请保存工作并重启助手以切换。"
+                : "已检测到 CE " + version + "    ·    配套脚本已就绪");
             return exe;
         };
-        Action save = delegate
+        Func<bool> save = delegate
         {
             ceWorkspace.CustomPath = cePath;
             ceWorkspace.PreferredVersion = ceVersion;
             refresh();
-            if (!SaveSettings()) hint.Text = notice.Text;
+            if (SaveSettings()) return true;
+            hint.Text = notice.Text;
+            return false;
         };
         versions.SelectionChangeCommitted += delegate
         {
@@ -806,9 +912,9 @@ internal sealed partial class AssistantWindow : Form
             cePath = null;
             save();
         };
-        ProfileButton(row, "选择 CE…", delegate
+        var browse = SettingButton("选择 CE…", delegate
         {
-            using (var picker = new OpenFileDialog { Title = "选择 CE 安装目录中的 64 位程序",
+            using (var picker = new OpenFileDialog { Title = "选择 CE 程序，自动配置脚本并连接",
                 Filter = "Cheat Engine|cheatengine-x86_64.exe;Cheat Engine.exe", RestoreDirectory = true })
             {
                 if (File.Exists(path.Text)) picker.InitialDirectory = Path.GetDirectoryName(path.Text);
@@ -820,50 +926,59 @@ internal sealed partial class AssistantWindow : Form
                 if (version == null) { hint.ForeColor = Color.Firebrick; hint.Text = issue; return; }
                 cePath = file;
                 ceVersion = null;
-                save();
+                bool saved = save();
+                ConnectSelectedCe(file, hint);
+                if (!saved) hint.Text += " 本次路径未保存，请检查助手目录权限。";
             }
         });
-        ProfileButton(row, "连接 CE", delegate
+        options.Controls.Add(browse, 2, 2);
+        connect = SettingButton("连接 CE", delegate
         {
             string exe = refresh();
-            if (exe == null) return;
-            if (ceWorkspace.Running && !string.Equals(ceWorkspace.RunningPath, exe, StringComparison.OrdinalIgnoreCase))
-            {
-                hint.Text = "CE 已启动。如需换版本或路径，请保存工作并重启助手。";
-                return;
-            }
-            if (cePosition == CePosition.Tab) gameTab.Checked = true;
-            else
-            {
-                if (sidebarCollapsed) ToggleSidebar();
-                inputTab.Checked = true;
-                ceWorkspace.StartEngine();
-            }
-        });
+            if (exe != null) ConnectSelectedCe(exe, hint);
+        }, true);
+        options.Controls.Add(connect, 2, 1);
         options.VisibleChanged += delegate { if (options.Visible) refresh(); };
     }
 
     private Panel CreateSettingsPage()
     {
-        var page = new Panel { Dock = DockStyle.Fill, Visible = false, BackColor = Color.White, AutoScroll = true };
-        var options = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, Padding = new Padding(Font.Height) };
-        page.Controls.Add(options);
-        options.Controls.Add(new Label { Text = "游戏变速档位数量", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
+        int em = Font.Height;
+        int gap = 3 * em / 4;
+        var page = new Panel { Dock = DockStyle.Fill, Visible = false, BackColor = Color.White };
+        var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(243, 246, 248),
+            AutoScroll = true, WrapContents = true };
+        page.Controls.Add(layout);
+        var connection = SettingsSection();
+        var options = SettingsSection();
+        var records = SettingsSection();
+        AddCeOptions(connection);
+        options.Controls.Add(SettingsTitle("变速与布局"));
+        var countRow = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top,
+            ColumnCount = 2, Margin = new Padding(0, 0, 0, em / 3) };
+        countRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        countRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        countRow.Controls.Add(SettingLabel("游戏变速档位数量"));
         speedCountBox.Items.AddRange(new object[] { 3, 5, 8 });
-        speedCountBox.Width = 11 * Font.Height;
-        speedCountBox.Margin = new Padding(3, 3, 3, Font.Height);
+        speedCountBox.Width = 6 * em;
+        speedCountBox.Margin = Padding.Empty;
+        speedCountBox.Anchor = AnchorStyles.Right;
+        speedCountBox.FormattingEnabled = true;
+        speedCountBox.Format += delegate(object sender, ListControlConvertEventArgs e) { e.Value = e.ListItem + " 档"; };
         speedCountBox.SelectedItem = speedCount;
         speedCountBox.SelectionChangeCommitted += delegate { ChangeSpeedCount((int)speedCountBox.SelectedItem); };
-        options.Controls.Add(speedCountBox);
-        AddCeOptions(options);
-        options.Controls.Add(new Label { Text = "CE 显示位置", AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
+        countRow.Controls.Add(speedCountBox);
+        options.Controls.Add(countRow);
+        options.Controls.Add(SettingLabel("CE 显示位置"));
+        var positions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = false,
+            Margin = new Padding(0, 0, 0, em / 3) };
+        options.Controls.Add(positions);
         string[] names = { "主界面右侧", "主界面左侧", "独立标签页" };
         foreach (CePosition position in Enum.GetValues(typeof(CePosition)))
         {
             var choice = new RadioButton { Text = names[(int)position], AutoSize = true, Checked = position == cePosition,
-                Margin = new Padding(3, Font.Height / 2, 3, 3) };
-            options.Controls.Add(choice);
+                Margin = new Padding(0, 3, em / 2, 3) };
+            positions.Controls.Add(choice);
             choice.CheckedChanged += delegate
             {
                 if (!choice.Checked || cePosition == position) return;
@@ -873,14 +988,14 @@ internal sealed partial class AssistantWindow : Form
                 SaveSettings();
             };
         }
-        options.Controls.Add(new Label { Text = "顶部菜单位置", AutoSize = true,
-            Margin = new Padding(3, Font.Height, 3, 3), Font = new Font(Font, FontStyle.Bold) });
-        var alignment = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+        options.Controls.Add(SettingLabel("顶部菜单位置"));
+        var alignment = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = false, Margin = Padding.Empty };
         options.Controls.Add(alignment);
         string[] menuNames = { "靠左", "居中（跟随分隔栏）", "靠右" };
         foreach (MenuPosition position in Enum.GetValues(typeof(MenuPosition)))
         {
-            var choice = new RadioButton { Text = menuNames[(int)position], AutoSize = true, Checked = position == menuPosition };
+            var choice = new RadioButton { Text = menuNames[(int)position], AutoSize = true, Checked = position == menuPosition,
+                Margin = new Padding(0, 3, em / 2, 3) };
             alignment.Controls.Add(choice);
             choice.CheckedChanged += delegate
             {
@@ -890,7 +1005,40 @@ internal sealed partial class AssistantWindow : Form
                 SaveSettings();
             };
         }
-        AddProfileControls(options);
+        AddProfileControls(records);
+        layout.Controls.AddRange(new Control[] { connection, options, records });
+        options.Anchor = records.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Bottom;
+        connection.Margin = records.Margin = new Padding(0, 0, 0, gap);
+        // Let each section measure its own height, wrapping the lower pair on narrow windows.
+        Action arrange = delegate
+        {
+            int available = layout.ClientSize.Width;
+            if (available <= 0) return;
+            int width = Math.Min(50 * em, Math.Max(20 * em, available - 2 * gap));
+            int left = Math.Max(0, (available - width) / 2);
+            bool wide = width >= 41 * em + gap;
+            int column = wide ? (width - gap) / 2 : width;
+            layout.SuspendLayout();
+            layout.Padding = new Padding(left, gap, 0, 0);
+            options.Margin = new Padding(0, 0, wide ? gap : 0, gap);
+            connection.MinimumSize = connection.MaximumSize = new Size(width, 0);
+            options.MinimumSize = options.MaximumSize = new Size(column, 0);
+            records.MinimumSize = records.MaximumSize = new Size(wide ? width - gap - column : width, 0);
+            layout.ResumeLayout(true);
+        };
+        bool queued = false;
+        EventHandler reflow = delegate
+        {
+            if (!layout.Visible || queued) return;
+            queued = true;
+            layout.BeginInvoke(new Action(delegate
+            {
+                queued = false;
+                if (!layout.IsDisposed && layout.Visible) arrange();
+            }));
+        };
+        layout.ClientSizeChanged += reflow;
+        layout.VisibleChanged += reflow;
         return page;
     }
 
@@ -1196,6 +1344,7 @@ internal sealed partial class AssistantWindow : Form
 
     protected override void OnDeactivate(EventArgs e)
     {
+        CancelWindowPick();
         CancelCapture();
         base.OnDeactivate(e);
     }
@@ -1208,6 +1357,7 @@ internal sealed partial class AssistantWindow : Form
         if (!Supported(next)) { notice.Text = "此按键不支持。点击快捷键可重新设置。"; return; }
         if (next == keys[row] && binding[row] >= 0) { notice.Text = "快捷键已确认。"; return; }
         int existing = Array.IndexOf(keys, next);
+        if (FindScriptKey(next) != null) { notice.Text = "此快捷键已用于脚本，请先修改脚本快捷键。"; return; }
         int id = existing >= 0 && existing < ActiveRows && existing != row ? -1 : Register(next);
         if (id < 0) { notice.Text = "组合键已被占用，原快捷键仍然有效。"; return; }
         if (existing >= ActiveRows)
@@ -1229,8 +1379,18 @@ internal sealed partial class AssistantWindow : Form
         if (code == 0)
         {
             var ev = (NativeInput.KeyEvent)Marshal.PtrToStructure(data, typeof(NativeInput.KeyEvent));
-            if (ev.Extra != NativeInput.OwnInput && HandleKey((Keys)ev.Key, (ev.Flags & 0x80) == 0))
-                return new IntPtr(1);
+            if (ev.Extra != NativeInput.OwnInput)
+            {
+                Keys key = (Keys)ev.Key;
+                bool down = (ev.Flags & 0x80) == 0;
+                bool physical = (ev.Flags & 0x10) == 0;
+                if (physical && CaptureScriptKey(key, down)) return new IntPtr(1);
+                if (physical && down && HandleMacroKey(key)) return new IntPtr(1);
+                if (HandleKey(key, down)) return new IntPtr(1);
+                bool switchWindow = key == Keys.Tab && (CurrentMods & Keys.Alt) != 0;
+                if (physical && (!down || (!WindowsKeyHeld && (!switchWindow || macro.Scope == ScriptScope.Global))))
+                    macro.RecordKey(key, down);
+            }
         }
         return NativeInput.CallNextHookEx(IntPtr.Zero, code, message, data);
     }
@@ -1245,13 +1405,10 @@ internal sealed partial class AssistantWindow : Form
             return key == Keys.LControlKey && !down && held[Actions.CtrlHold];
         }
         if (!down) return consumed.Remove(key);
-        if (profileDialogOpen) return false;
+        if (profileDialogOpen || editingMacro) return false;
         if (consumed.Contains(key)) return true;
-        if (pressedModifiers.Contains(Keys.LWin) || pressedModifiers.Contains(Keys.RWin)) return false;
-        Keys chord = key;
-        if (pressedModifiers.Contains(Keys.LControlKey) || pressedModifiers.Contains(Keys.RControlKey)) chord |= Keys.Control;
-        if (pressedModifiers.Contains(Keys.LShiftKey) || pressedModifiers.Contains(Keys.RShiftKey)) chord |= Keys.Shift;
-        if (pressedModifiers.Contains(Keys.LMenu) || pressedModifiers.Contains(Keys.RMenu)) chord |= Keys.Alt;
+        if (WindowsKeyHeld) return false;
+        Keys chord = key | CurrentMods;
         int row = Array.IndexOf(keys, chord);
         bool capture = captureRow >= 0;
         if (!capture && (row < 0 || binding[row] < 0)) return false;
@@ -1347,7 +1504,7 @@ internal sealed partial class AssistantWindow : Form
     {
         clickTimer.Stop();
         foreach (ClickSequence sequence in clicks) sequence.Running = false;
-        bool released = true;
+        bool released = macro.Stop("已停止。");
         for (int i = 0; i < held.Length; i++)
             if (!SetHeld(i, false)) released = false;
         UpdateStatus();
@@ -1382,7 +1539,7 @@ internal sealed partial class AssistantWindow : Form
         if (m.Msg == ShortcutMessage)
         {
             int row = m.LParam.ToInt32();
-            if (profileDialogOpen || captureRow >= 0 || row < 0 || row >= ActiveRows || keys[row] != (Keys)m.WParam.ToInt32()) return;
+            if (profileDialogOpen || editingMacro || captureRow >= 0 || row < 0 || row >= ActiveRows || keys[row] != (Keys)m.WParam.ToInt32()) return;
             if (row == Actions.Visibility)
             {
                 if (!Visible || WindowState == FormWindowState.Minimized) ShowAssistant();
@@ -1402,6 +1559,7 @@ internal sealed partial class AssistantWindow : Form
             }
             else
             {
+                if (!macro.Stop("已切换到长按与连点。")) return;
                 if (Toggle(row)) notice.Text = keys[Actions.Stop] == Keys.None ? "点击“全部停止”可停止全部操作。"
                     : "按 " + Display(keys[Actions.Stop]) + " 可停止全部操作。";
                 UpdateStatus();
@@ -1417,10 +1575,16 @@ internal sealed partial class AssistantWindow : Form
         if (!ReleaseAll() && e.CloseReason == CloseReason.UserClosing)
             e.Cancel = true;
         base.OnFormClosing(e);
+        if (!e.Cancel && dirty && e.CloseReason == CloseReason.UserClosing)
+        {
+            if (!ConfirmDiscard(true)) { e.Cancel = true; return; }
+            dirty = false;
+        }
         if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && ceWorkspace.AwaitClose())
             e.Cancel = true;
         if (!e.Cancel)
         {
+            DisposeMacros();
             ceWorkspace.Dispose();
             foreach (int id in binding) Unregister(id);
             if (keyboardHook != IntPtr.Zero) NativeInput.UnhookWindowsHookEx(keyboardHook);
@@ -1436,8 +1600,13 @@ internal static class Program
     private static extern bool SetProcessDPIAware();
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == CeScript.InstallArgument)
+        {
+            Environment.ExitCode = CeScript.InstallOnly(args[1]);
+            return;
+        }
         bool first;
         using (Mutex mutex = new Mutex(true, @"Local\GameHoldAssistant_B41DA4C8", out first))
         {

@@ -75,7 +75,7 @@ internal sealed class CeWorkspace : UserControl
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(4) };
         connect.Text = "连接 CE";
         connect.AutoSize = true;
-        connect.Click += delegate { StartEngine(); };
+        connect.Click += delegate { StartEngine(true); };
         message.AutoSize = true;
         message.Anchor = AnchorStyles.Left;
         top.Controls.Add(connect);
@@ -108,9 +108,9 @@ internal sealed class CeWorkspace : UserControl
             return false;
         }
         version = detected;
-        if (!File.Exists(Path.Combine(Path.GetDirectoryName(exe), "autorun", "GameHoldStatus.lua")))
+        if (!File.Exists(CeScript.Destination(exe)))
         {
-            error = "CE " + version + " 缺少脚本。请把 GameHoldStatus.lua 放入该目录下的 autorun 文件夹。";
+            error = "已找到 CE " + version + "，点击「连接 CE」即可自动安装配套脚本。";
             return false;
         }
         error = null;
@@ -120,7 +120,10 @@ internal sealed class CeWorkspace : UserControl
     internal string ResolveEngine(out Version version, out string error)
     {
         if (!string.IsNullOrEmpty(CustomPath))
-            return InspectEngine(CustomPath, out version, out error) ? CustomPath : null;
+        {
+            InspectEngine(CustomPath, out version, out error);
+            return version == null ? null : CustomPath;
+        }
         string root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         return FindEngine(root, PreferredVersion, out version, out error);
     }
@@ -130,6 +133,7 @@ internal sealed class CeWorkspace : UserControl
         version = null;
         error = "未找到 64 位 CE" + (preferred == null ? "" : " " + preferred) + "。请在「设置 → CE 版本」点击「选择 CE…」。";
         string candidate = null;
+        bool candidateReady = false;
         var folders = new System.Collections.Generic.List<string> { "Cheat Engine" };
         foreach (string label in Versions) folders.Add("Cheat Engine " + label);
         foreach (string name in folders)
@@ -140,20 +144,18 @@ internal sealed class CeWorkspace : UserControl
             string issue;
             bool ready = InspectEngine(exe, out detected, out issue);
             if (detected == null || (preferred != null && preferred != detected.ToString())) continue;
-            if (!ready)
-            {
-                error = issue;
-                continue;
-            }
-            if (version != null && detected <= version) continue;
+            // Prefer an already configured CE. Otherwise offer the newest one for setup.
+            if (candidateReady && !ready) continue;
+            if (ready == candidateReady && version != null && detected <= version) continue;
             version = detected;
             candidate = exe;
+            candidateReady = ready;
+            error = issue;
         }
-        if (candidate != null) error = null;
         return candidate;
     }
 
-    internal void StartEngine()
+    internal void StartEngine(bool configure = false)
     {
         if (engine != null && !engine.HasExited)
         {
@@ -163,7 +165,9 @@ internal sealed class CeWorkspace : UserControl
         Version version;
         string error;
         string exe = ResolveEngine(out version, out error);
-        if (exe == null)
+        // Scanning on startup only reports missing scripts. Install on explicit connection.
+        if (exe != null && error != null && configure) CeScript.Prepare(exe, out error);
+        if (exe == null || error != null)
         {
             Report(error);
             return;
@@ -304,7 +308,7 @@ internal sealed class CeWorkspace : UserControl
         string state = Caption(reporter);
         if (!state.StartsWith(prefix, StringComparison.Ordinal))
         {
-            Report(waiting.Elapsed.TotalSeconds < 15 ? "正在连接 CE…" : "等待 CE 就绪，请检查 CE 的启动提示。");
+            Report(waiting.Elapsed.TotalSeconds < 15 ? "正在连接 CE…" : "等待 CE 就绪，请检查启动提示和 autorun 中的 GameHoldStatus.lua。");
             return;
         }
         string[] values = state.Substring(prefix.Length).Split('/');
