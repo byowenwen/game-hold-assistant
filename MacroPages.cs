@@ -86,6 +86,7 @@ internal sealed partial class AssistantWindow
 {
     private readonly MacroEngine macro = new MacroEngine();
     private readonly ComboBox targetSelector = DropList();
+    private readonly ComboBox pictureRatio = DropList();
     private readonly RadioButton windowScope = new RadioButton { Text = "指定窗口", AutoSize = true, Checked = true };
     private readonly RadioButton desktopScope = new RadioButton { Text = "桌面模式", AutoSize = true };
     private readonly RadioButton globalScope = new RadioButton { Text = "全局模式", AutoSize = true };
@@ -93,7 +94,8 @@ internal sealed partial class AssistantWindow
     private readonly CheckBox globalKeyboard = Check("录制键盘");
     private Button fullKeyWindows;
     private Label scopeHelp;
-    private string CoordinateName { get { return macro.Scope == ScriptScope.Window ? "窗口坐标" : "屏幕坐标"; } }
+    private int PictureIndex { get { return windowScope.Checked ? Math.Max(0, pictureRatio.SelectedIndex) : 0; } }
+    private string CoordinateName { get { return !windowScope.Checked ? "屏幕坐标" : PictureIndex == 0 ? "窗口坐标" : "画面坐标"; } }
     private readonly Label status = new Label();
     private readonly List<Control> macroEditors = new List<Control>();
     private readonly ComboBox library = DropList();
@@ -125,7 +127,7 @@ internal sealed partial class AssistantWindow
     private PlaybackSettings CurrentPlayback()
     {
         var scope = globalScope.Checked ? ScriptScope.Global : desktopScope.Checked ? ScriptScope.Desktop : ScriptScope.Window;
-        return new PlaybackSettings(scope, (int)loops.Value, (int)roundDelay.Value, rate.Value);
+        return new PlaybackSettings(scope, (int)loops.Value, (int)roundDelay.Value, rate.Value, PictureIndex);
     }
     private bool HasUnsavedMacro
     {
@@ -138,6 +140,7 @@ internal sealed partial class AssistantWindow
     }
     private void RestorePlayback(PlaybackSettings options)
     {
+        pictureRatio.SelectedIndex = options == null ? 0 : options.Picture;
         if (options == null) return;
         var scope = options.Scope == ScriptScope.Global ? globalScope :
             options.Scope == ScriptScope.Desktop ? desktopScope : windowScope;
@@ -254,6 +257,12 @@ internal sealed partial class AssistantWindow
         var scopes = Line(windowScope, desktopScope, globalScope);
         foreach (Control option in scopes.Controls)
             option.Margin = new Padding(3, 3, em, 3);
+        pictureRatio.Width = 6 * em;
+        pictureRatio.AccessibleName = "游戏画面比例";
+        for (int i = 0; i < GamePicture.Count; i++) pictureRatio.Items.Add(GamePicture.Name(i));
+        pictureRatio.SelectedIndex = 0;
+        var pictureOptions = Line(SettingLabel("画面比例"), pictureRatio);
+        scopes.Controls.Add(pictureOptions);
         setup.Controls.Add(scopes);
         macroEditors.Add(scopes);
         globalKeyboard.Checked = macro.GlobalKeyboard;
@@ -298,9 +307,14 @@ internal sealed partial class AssistantWindow
         setup.Controls.Add(status);
         canvas.Controls.Add(setup);
         AddRecorderPage(canvas);
+        pictureRatio.SelectedIndexChanged += delegate {
+            timeline.Columns[3].Text = CoordinateName;
+            UpdateScopeHelp();
+        };
         EventHandler scopeChanged = delegate(object sender, EventArgs args) {
             if (macro.Busy || !((RadioButton)sender).Checked) return;
             CancelWindowPick();
+            pictureOptions.Visible = windowScope.Checked;
             pick.Visible = windowScope.Checked;
             if (windowScope.Checked)
             {
@@ -670,7 +684,7 @@ internal sealed partial class AssistantWindow
             ManageMacro(true);
         })));
         files.Controls.Add(Line(SettingButton("添加到长按与连点", PinScript, true),
-            SettingLabel("随脚本保存运行范围、轮数、轮间延迟和回放速度")));
+            SettingLabel("随脚本保存运行范围、画面比例和回放设置")));
         macroEditors.Add(files);
         canvas.Controls.Add(files);
     }
@@ -682,7 +696,8 @@ internal sealed partial class AssistantWindow
                 "当前只录制鼠标，回放仍可使用键鼠动作。\n切回助手自动暂停。") :
             macro.Scope == ScriptScope.Desktop ?
             "仅操作桌面图标和空白处，打开程序后暂停。\n屏幕坐标按所有显示器的总宽高计算。" :
-            "轮间延迟不随倍速变化。切出窗口自动暂停。\n录制时请勿输入密码。";
+            (PictureIndex == 0 ? "有黑边时，录制前请选择游戏画面比例。" :
+            "按居中画面定位，忽略黑边。换比例后请重新录制。") + "\n切出窗口自动暂停。录制时请勿输入密码。";
     }
 
     private void ShowMacroStatus(string text)
@@ -808,7 +823,7 @@ internal sealed partial class AssistantWindow
 
     private void BeginScript(MacroEngine.Mode mode, List<InputStep> actions)
     {
-        macro.Begin(mode, actions, (int)loops.Value, (double)rate.Value, (int)roundDelay.Value);
+        macro.Begin(mode, actions, (int)loops.Value, (double)rate.Value, (int)roundDelay.Value, null, PictureIndex);
     }
 
     private void FitTimeline()

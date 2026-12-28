@@ -503,7 +503,7 @@ internal sealed partial class AssistantWindow
             if ((fromHotkey && !target.Active) || !ReleaseAll()) return;
             if (options == null) options = CurrentPlayback();
             playingPin = pin;
-            macro.Begin(MacroEngine.Mode.Play, actions, options.Rounds, (double)options.Speed, options.GapMs, target);
+            macro.Begin(MacroEngine.Mode.Play, actions, options.Rounds, (double)options.Speed, options.GapMs, target, options.Picture);
             if (macro.Busy) ScriptFeedback(pin.Name + " · " + macro.Activity);
             else playingPin = null;
         });

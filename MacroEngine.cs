@@ -10,6 +10,49 @@ using System.Windows.Forms;
 
 internal enum ScriptScope { Window, Desktop, Global }
 
+// Low-level mouse events are in physical pixels. Keep the helper UI at its
+// original DPI and use the monitor's pixel space only for target geometry.
+internal struct MousePixels : IDisposable
+{
+    [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    private static bool unavailable;
+    private IntPtr previous;
+
+    internal static MousePixels Enter()
+    {
+        var scope = new MousePixels();
+        if (!unavailable)
+        {
+            try { scope.previous = SetThreadDpiAwarenessContext(new IntPtr(-3)); } // PER_MONITOR_AWARE
+            catch (EntryPointNotFoundException) { unavailable = true; }
+        }
+        return scope;
+    }
+    public void Dispose()
+    {
+        if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+    }
+}
+
+internal static class GamePicture
+{
+    // Index is stored in scripts. Append new ratios without reordering.
+    private static readonly Size[] Ratios = { Size.Empty, new Size(16, 9), new Size(16, 10), new Size(4, 3), new Size(21, 9) };
+    internal static int Count { get { return Ratios.Length; } }
+    internal static string Name(int index)
+    {
+        return index == 0 ? "铺满窗口" : Ratios[index].Width + "∶" + Ratios[index].Height;
+    }
+    internal static Rectangle Fit(Rectangle client, int index)
+    {
+        if (index == 0) return client;
+        Size ratio = Ratios[index];
+        double scale = Math.Min((double)client.Width / ratio.Width, (double)client.Height / ratio.Height);
+        int w = (int)Math.Round(scale * ratio.Width), h = (int)Math.Round(scale * ratio.Height);
+        return new Rectangle(client.Left + (client.Width - w) / 2, client.Top + (client.Height - h) / 2, w, h);
+    }
+}
+
 internal sealed class GameWindow
 {
     internal ScriptScope Scope;
@@ -30,6 +73,7 @@ internal sealed class GameWindow
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr w, out Rectangle rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr w, ref Point p);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point pt);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point pt, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr w, int flags);
 
     [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
@@ -105,15 +149,14 @@ internal sealed class GameWindow
     }
     internal bool Active
     {
-        get
-        {
-            if (Scope != ScriptScope.Window) return AcceptScreenWindow(GetForegroundWindow(), Scope);
-            return GetForegroundWindow() == Handle && Alive && !IsIconic(Handle);
-        }
+        get { bool unused; return CheckFocus(out unused); }
     }
-    internal bool SwitchingWindows
+    internal bool CheckFocus(out bool noForeground)
     {
-        get { return Scope == ScriptScope.Global && GetForegroundWindow() == IntPtr.Zero; }
+        IntPtr current = GetForegroundWindow();
+        noForeground = current == IntPtr.Zero;
+        if (Scope != ScriptScope.Window) return AcceptScreenWindow(current, Scope);
+        return current == Handle && Alive && !IsIconic(Handle);
     }
     internal bool Bounds(out Rectangle r)
     {
@@ -131,19 +174,23 @@ internal sealed class GameWindow
     {
         IntPtr root = GetAncestor(WindowFromPoint(p), 2);
         if (Scope == ScriptScope.Window) return root == Handle;
-        return Screen.FromPoint(p).Bounds.Contains(p) && AcceptScreenWindow(root, Scope);
+        return MonitorFromPoint(p, 0) != IntPtr.Zero && AcceptScreenWindow(root, Scope);
     }
 }
 
-// GHA2 stores only playback preferences, never window titles, handles or recording permissions.
+// Only fixed-aspect scripts need GHA3. Never store titles, handles or recording permissions.
 internal sealed class PlaybackSettings
 {
     internal readonly ScriptScope Scope;
     internal readonly int Rounds, GapMs;
     internal readonly decimal Speed;
+    internal readonly int Picture;
 
-    internal PlaybackSettings(ScriptScope scope, int rounds, int gapMs, decimal speed)
+    internal PlaybackSettings(ScriptScope scope, int rounds, int gapMs, decimal speed, int picture = 0)
     {
+        if (picture < 0 || picture >= GamePicture.Count || (scope != ScriptScope.Window && picture != 0))
+            throw new InvalidDataException();
+        Picture = picture;
         if (!Enum.IsDefined(typeof(ScriptScope), scope) || rounds < 0 || rounds > 99999 ||
             gapMs < 0 || gapMs > 3600000 || speed < 0.25m || speed > 4m) throw new InvalidDataException();
         Scope = scope;
@@ -156,28 +203,36 @@ internal sealed class PlaybackSettings
         get
         {
             string scope = Scope == ScriptScope.Global ? "全局" : Scope == ScriptScope.Desktop ? "桌面" : "指定窗口";
+            if (Picture != 0) scope += " " + GamePicture.Name(Picture);
             return scope + "  ·  " + (Rounds == 0 ? "无限循环" : Rounds + " 轮") + "  ·  " +
                 GapMs + " ms  ·  " + Speed.ToString("0.##") + "×";
         }
     }
     internal bool Matches(PlaybackSettings other)
     {
-        return other != null && Scope == other.Scope && Rounds == other.Rounds && GapMs == other.GapMs && Speed == other.Speed;
+        return other != null && Scope == other.Scope && Rounds == other.Rounds && GapMs == other.GapMs &&
+            Speed == other.Speed && Picture == other.Picture;
     }
     internal string Header
     {
-        get { return string.Format(CultureInfo.InvariantCulture, "GHA2,{0},{1},{2},{3}", (int)Scope, Rounds, GapMs, (int)(Speed * 100)); }
+        get
+        {
+            string fields = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3}", (int)Scope, Rounds, GapMs, (int)(Speed * 100));
+            return Picture == 0 ? "GHA2," + fields : "GHA3," + fields + "," + Picture.ToString(CultureInfo.InvariantCulture);
+        }
     }
     internal static PlaybackSettings ReadHeader(string header)
     {
         if (header == "GHA1") return null;
         string[] fields = (header ?? "").Split(',');
-        if (fields.Length != 5 || fields[0] != "GHA2") throw new InvalidDataException();
-        int[] values = new int[4];
+        if (!(fields.Length == 5 && fields[0] == "GHA2") && !(fields.Length == 6 && fields[0] == "GHA3"))
+            throw new InvalidDataException();
+        int[] values = new int[fields.Length - 1];
         for (int i = 0; i < values.Length; i++)
             if (!int.TryParse(fields[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out values[i]))
                 throw new InvalidDataException();
-        return new PlaybackSettings((ScriptScope)values[0], values[1], values[2], values[3] / 100m);
+        return new PlaybackSettings((ScriptScope)values[0], values[1], values[2], values[3] / 100m,
+            values.Length == 5 ? values[4] : 0);
     }
 }
 
@@ -288,9 +343,10 @@ internal sealed class MacroEngine : IDisposable
     private readonly Timer timer = new Timer { Interval = 10 };
     private readonly Stopwatch elapsed = new Stopwatch();
     private readonly Stopwatch focusGap = new Stopwatch();
+    private const int FocusGraceMs = 250;
     private readonly List<Keys> held = new List<Keys>(), recorded = new List<Keys>(), resume = new List<Keys>();
     private List<InputStep> sequence;
-    private int index, rounds, done, roundDelayMs;
+    private int index, rounds, done, roundDelayMs, picture;
     private long latest, motionTime;
     private double speed, due;
     private bool waiting, full;
@@ -327,7 +383,7 @@ internal sealed class MacroEngine : IDisposable
         }
     }
     internal void Begin(Mode mode, List<InputStep> events, int loops, double factor, int delayBetweenRounds,
-        GameWindow pinnedTarget = null)
+        GameWindow pinnedTarget = null, int pictureIndex = 0)
     {
         var target = pinnedTarget ?? editorTarget;
         if (Busy || target == null || !target.Alive) { Notify("请先选择正在运行的目标窗口。"); return; }
@@ -340,6 +396,7 @@ internal sealed class MacroEngine : IDisposable
         }
         else if (events == null || events.Count == 0) { Notify("请先录制或读取脚本。"); return; }
         playbackTarget = pinnedTarget;
+        picture = target.Scope == ScriptScope.Window ? pictureIndex : 0;
         State = mode;
         sequence = events;
         index = done = 0;
@@ -393,9 +450,20 @@ internal sealed class MacroEngine : IDisposable
         return false;
     }
 
+    // The first click after a mode switch may arrive before the next timer tick.
+    private bool RecordingReady()
+    {
+        if (State != Mode.Record || full) return false;
+        if (elapsed.IsRunning) return true;
+        if (waiting || Paused || Scope != ScriptScope.Window || !focusGap.IsRunning ||
+            focusGap.ElapsedMilliseconds >= FocusGraceMs || !Target.Active) return false;
+        focusGap.Reset();
+        elapsed.Start();
+        return true;
+    }
     internal void RecordKey(Keys key, bool down)
     {
-        if (State != Mode.Record || !elapsed.IsRunning || full || !RecordKeys.Contains(key)) return;
+        if (!RecordingReady() || !RecordKeys.Contains(key)) return;
         if (Scope == ScriptScope.Global)
         {
             if (!GlobalKeyboard) return;
@@ -423,12 +491,18 @@ internal sealed class MacroEngine : IDisposable
 
     private IntPtr MouseInput(int code, IntPtr message, IntPtr data)
     {
-        if (code == 0 && State == Mode.Record && elapsed.IsRunning && !full && Target.Active)
+        if (code == 0 && RecordingReady() && Target.Active)
         {
             var m = (MouseEvent)Marshal.PtrToStructure(data, typeof(MouseEvent));
             if ((m.Flags & 1) == 0) RecordMouse(message.ToInt32(), m);
         }
         return NativeInput.CallNextHookEx(IntPtr.Zero, code, message, data);
+    }
+    private bool PictureBounds(out Rectangle rect)
+    {
+        if (!Target.Bounds(out rect)) return false;
+        rect = GamePicture.Fit(rect, picture);
+        return rect.Width > 1 && rect.Height > 1;
     }
     private void RecordMouse(int msg, MouseEvent m)
     {
@@ -444,10 +518,13 @@ internal sealed class MacroEngine : IDisposable
         }
         e.Down = msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20B;
         Rectangle r;
-        if (!Target.Bounds(out r) || !r.Contains(m.Point) || !Target.Owns(m.Point))
+        using (MousePixels.Enter())
         {
-            if (!e.Down && e.Mouse && recorded.Contains(e.Key)) Edge(e);
-            return;
+            if (!PictureBounds(out r) || !r.Contains(m.Point) || !Target.Owns(m.Point))
+            {
+                if (!e.Down && e.Mouse && recorded.Contains(e.Key)) Edge(e);
+                return;
+            }
         }
         e.X = (int)Math.Round((m.Point.X - r.X) * 10000.0 / (r.Width - 1));
         e.Y = (int)Math.Round((m.Point.Y - r.Y) * 10000.0 / (r.Height - 1));
@@ -493,9 +570,10 @@ internal sealed class MacroEngine : IDisposable
     {
         if (!Target.Active) return false;
         if (e.Mouse || e.Key == Keys.None)
+        using (MousePixels.Enter())
         {
             Rectangle rect;
-            if (!Target.Bounds(out rect)) return false;
+            if (!PictureBounds(out rect)) return false;
             Point p = e.X < 0 ? Cursor.Position : new Point(rect.Left + (int)Math.Round(e.X * (rect.Width - 1) / 10000.0),
                 rect.Top + (int)Math.Round(e.Y * (rect.Height - 1) / 10000.0));
             if (!rect.Contains(p) || !Target.Owns(p)) return false;
@@ -557,13 +635,26 @@ internal sealed class MacroEngine : IDisposable
         }
         // Windows may briefly have no foreground window during a switch. Freeze
         // the clock instead of sending input or requiring a manual resume.
-        if (!waiting && Target.SwitchingWindows)
+        bool noForeground;
+        bool active = Target.CheckFocus(out noForeground);
+        bool windowRecording = State == Mode.Record && Scope == ScriptScope.Window;
+        if (windowRecording && focusGap.IsRunning && focusGap.ElapsedMilliseconds >= FocusGraceMs)
         {
-            if (!focusGap.IsRunning) { elapsed.Stop(); focusGap.Start(); }
-            if (focusGap.ElapsedMilliseconds >= 250) Pause();
+            Pause();
             return;
         }
-        if (!Target.Active)
+        if (!waiting && noForeground && (Scope == ScriptScope.Global || windowRecording))
+        {
+            if (!focusGap.IsRunning)
+            {
+                elapsed.Stop();
+                if (windowRecording) CloseEdges();
+                focusGap.Start();
+            }
+            if (focusGap.ElapsedMilliseconds >= FocusGraceMs) Pause();
+            return;
+        }
+        if (!active)
         {
             if (!waiting) Pause();
             return;
